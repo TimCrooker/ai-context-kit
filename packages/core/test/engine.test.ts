@@ -1,7 +1,9 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildAll, diffGenerated, doctor, lintConfig, verifyAll } from "../src/index.js";
+import { writeUtf8 } from "../src/io.js";
 import { copyFixture } from "./helpers.js";
 
 describe("context engine", () => {
@@ -42,6 +44,30 @@ describe("context engine", () => {
 
     const result = doctor(cwd);
     expect(result.suggestions.some((s) => s.includes("thin content"))).toBe(true);
+  });
+
+  it("excludes ignored generated Markdown from diffs and orphan removal", () => {
+    const cwd = copyFixture();
+    try {
+      execFileSync("git", ["init", "--quiet"], { cwd });
+      writeUtf8(path.join(cwd, ".gitignore"), "/ignored/\n");
+      buildAll(cwd);
+
+      const marker = "<!-- Source: .ai/context/scopes.json -->\n";
+      const ignoredOrphan = path.join(cwd, "ignored/orphan.md");
+      writeUtf8(ignoredOrphan, marker);
+      writeUtf8(path.join(cwd, "tracked-orphan.md"), marker);
+      execFileSync("git", ["add", "--", "tracked-orphan.md"], { cwd });
+      writeUtf8(path.join(cwd, "untracked-orphan.md"), marker);
+
+      const expectedOrphans = ["tracked-orphan.md", "untracked-orphan.md"];
+      const deletions = diffGenerated(cwd).items.filter((item) => item.type === "delete");
+      expect(deletions.map((item) => item.path).sort()).toEqual(expectedOrphans);
+      expect(buildAll(cwd, { removeOrphans: true }).removed.sort()).toEqual(expectedOrphans);
+      expect(fs.readFileSync(ignoredOrphan, "utf8")).toBe(marker);
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
   });
 
   it("detects generated orphan markdown files in diff", () => {

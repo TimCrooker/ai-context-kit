@@ -1,20 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { walkFiles } from "./io.js";
-import { toPosix } from "./path-utils.js";
+import { projectMarkdownFiles } from "./io.js";
 import type { BudgetChainEntry, BudgetReport, BudgetSummary } from "./types.js";
-
-const SKIP_DIRS = new Set([
-  ".git",
-  "node_modules",
-  "dist",
-  "coverage",
-  ".turbo",
-  ".next",
-  ".expo",
-  ".idea",
-  ".vscode"
-]);
 
 function parseProjectDocMaxBytes(cwd: string): number | null {
   const configPath = path.join(cwd, ".codex/config.toml");
@@ -30,28 +17,15 @@ function parseProjectDocMaxBytes(cwd: string): number | null {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
 
-function gatherDocScopeDirs(cwd: string, docName: "AGENTS" | "CLAUDE"): string[] {
-  const files = walkFiles(cwd, SKIP_DIRS)
-    .filter((abs) => {
-      const base = path.basename(abs);
-      return base === `${docName}.md` || base === `${docName}.override.md`;
-    })
-    .map((abs) => toPosix(path.relative(cwd, abs)));
-
-  const dirs = new Set(files.map((file) => path.posix.dirname(file)));
-  return [...dirs]
-    .map((dir) => (dir === "." ? "." : dir))
-    .sort((a, b) => a.localeCompare(b));
-}
-
-function computeChainBytes(cwd: string, relDir: string, docName: "AGENTS" | "CLAUDE"): number {
+function computeChainBytes(
+  sizes: ReadonlyMap<string, number>,
+  relDir: string,
+  docName: "AGENTS" | "CLAUDE"
+): number {
   let total = 0;
 
   function addIfPresent(relPath: string): void {
-    const abs = path.join(cwd, relPath);
-    if (fs.existsSync(abs)) {
-      total += fs.readFileSync(abs, "utf8").length;
-    }
+    total += sizes.get(relPath) ?? 0;
   }
 
   addIfPresent(`${docName}.override.md`);
@@ -70,12 +44,27 @@ function computeChainBytes(cwd: string, relDir: string, docName: "AGENTS" | "CLA
   return total;
 }
 
-function summarize(cwd: string, docName: "AGENTS" | "CLAUDE", maxBytes: number): BudgetSummary {
-  const scopeDirs = gatherDocScopeDirs(cwd, docName);
-  const chains: BudgetChainEntry[] = scopeDirs.map((directory) => ({
-    directory,
-    totalBytes: computeChainBytes(cwd, directory, docName)
-  }));
+function summarize(
+  cwd: string,
+  files: string[],
+  docName: "AGENTS" | "CLAUDE",
+  maxBytes: number
+): BudgetSummary {
+  const sizes = new Map<string, number>();
+  const scopeDirs = new Set<string>();
+  for (const file of files) {
+    const name = path.posix.basename(file);
+    if (name === `${docName}.md` || name === `${docName}.override.md`) {
+      sizes.set(file, fs.readFileSync(path.join(cwd, file)).length);
+      scopeDirs.add(path.posix.dirname(file));
+    }
+  }
+  const chains: BudgetChainEntry[] = [...scopeDirs]
+    .sort((a, b) => a.localeCompare(b))
+    .map((directory) => ({
+      directory,
+      totalBytes: computeChainBytes(sizes, directory, docName)
+    }));
 
   const worst = chains.reduce(
     (currentWorst, chain) => (chain.totalBytes > currentWorst.totalBytes ? chain : currentWorst),
@@ -101,7 +90,8 @@ export function computeDocChainBudget(
     return null;
   }
 
+  const files = projectMarkdownFiles(cwd);
   return {
-    entries: [summarize(cwd, "AGENTS", maxBytes), summarize(cwd, "CLAUDE", maxBytes)]
+    entries: [summarize(cwd, files, "AGENTS", maxBytes), summarize(cwd, files, "CLAUDE", maxBytes)]
   };
 }

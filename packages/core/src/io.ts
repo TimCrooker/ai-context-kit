@@ -1,5 +1,19 @@
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { toPosix } from "./path-utils.js";
+
+const FALLBACK_SKIP_DIRS = new Set([
+  ".git",
+  "node_modules",
+  "dist",
+  "coverage",
+  ".turbo",
+  ".next",
+  ".expo",
+  ".idea",
+  ".vscode"
+]);
 
 export function readUtf8(filePath: string): string {
   return fs.readFileSync(filePath, "utf8");
@@ -45,6 +59,31 @@ export function walkFiles(root: string, skipDirs: Set<string>): string[] {
 
   walk(root);
   return collected;
+}
+
+export function projectMarkdownFiles(cwd: string): string[] {
+  const gitOptions = { cwd, encoding: "utf8" as const, env: { ...process.env, LC_ALL: "C" } };
+  const probe = spawnSync("git", ["rev-parse", "--is-inside-work-tree"], gitOptions);
+  if (probe.error && (probe.error as NodeJS.ErrnoException).code !== "ENOENT") {
+    throw probe.error;
+  }
+  if (probe.status === 0 && probe.stdout.trim() === "true") {
+    const files = execFileSync(
+      "git",
+      ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "*.md"],
+      { ...gitOptions, maxBuffer: Infinity }
+    );
+    return [...new Set(files.split("\0").filter(Boolean))].filter((file) =>
+      fs.lstatSync(path.join(cwd, file), { throwIfNoEntry: false })?.isFile()
+    );
+  }
+  if (!probe.error && probe.status !== 0 && !probe.stderr.includes("not a git repository")) {
+    throw new Error(probe.stderr.trim() || "Could not determine the Git work tree.");
+  }
+
+  return walkFiles(cwd, FALLBACK_SKIP_DIRS)
+    .filter((file) => file.endsWith(".md"))
+    .map((file) => toPosix(path.relative(cwd, file)));
 }
 
 export function symlinkExists(linkPath: string): boolean {

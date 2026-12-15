@@ -1,7 +1,8 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { computeDocChainBudget } from "../src/budget.js";
 import { ContextError, formatContextError, isContextError } from "../src/errors.js";
 import { ensureDirForFile, exists, readUtf8, removeFile, walkFiles, writeUtf8 } from "../src/io.js";
@@ -55,6 +56,58 @@ describe("io helpers", () => {
 });
 
 describe("budget checks", () => {
+  const tempDirs: string[] = [];
+
+  function createProject(): string {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ai-context-budget-"));
+    tempDirs.push(cwd);
+    return cwd;
+  }
+
+  afterEach(() => {
+    for (const cwd of tempDirs.splice(0)) {
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("budgets tracked and unignored untracked docs while excluding ignored docs", () => {
+    const cwd = createProject();
+    execFileSync("git", ["init", "--quiet"], { cwd });
+    writeUtf8(path.join(cwd, ".gitignore"), "/ignored/\n/AGENTS.override.md\n");
+    writeUtf8(path.join(cwd, "AGENTS.md"), "root");
+    execFileSync("git", ["add", "--", "AGENTS.md"], { cwd });
+    writeUtf8(path.join(cwd, "AGENTS.override.md"), "ignored override");
+    writeUtf8(path.join(cwd, "docs/AGENTS.md"), "child");
+    writeUtf8(path.join(cwd, "ignored/AGENTS.md"), "ignored scope");
+
+    expect(computeDocChainBudget(cwd, { maxBytes: 2 })?.entries[0]?.violations).toEqual([
+      { directory: ".", totalBytes: 4 },
+      { directory: "docs", totalBytes: 9 }
+    ]);
+  });
+
+  it("walks project docs outside Git and skips node_modules", () => {
+    const cwd = createProject();
+    writeUtf8(path.join(cwd, "AGENTS.md"), "root");
+    writeUtf8(path.join(cwd, "docs/AGENTS.md"), "child");
+    writeUtf8(path.join(cwd, "node_modules/dependency/AGENTS.md"), "dependency");
+
+    expect(computeDocChainBudget(cwd, { maxBytes: 2 })?.entries[0]?.violations).toEqual([
+      { directory: ".", totalBytes: 4 },
+      { directory: "docs", totalBytes: 9 }
+    ]);
+  });
+
+  it("counts UTF-8 bytes across the document chain", () => {
+    const cwd = createProject();
+    writeUtf8(path.join(cwd, "AGENTS.md"), "é");
+    writeUtf8(path.join(cwd, "docs/AGENTS.override.md"), "😀");
+
+    expect(computeDocChainBudget(cwd, { maxBytes: 5 })?.entries[0]?.violations).toEqual([
+      { directory: "docs", totalBytes: 6 }
+    ]);
+  });
+
   it("returns null without codex config and no explicit max", () => {
     const cwd = copyFixture();
     fs.rmSync(path.join(cwd, ".codex"), { recursive: true, force: true });
