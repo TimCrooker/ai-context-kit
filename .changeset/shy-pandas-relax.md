@@ -1,5 +1,5 @@
 ---
-"@ai-context-kit/core": patch
+"@timothycrooker/ai-context-core": patch
 ---
 
 Point generated Claude notes at skills instead of path-glob rules

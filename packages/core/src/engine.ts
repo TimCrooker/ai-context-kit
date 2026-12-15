@@ -13,13 +13,13 @@ import { lintContent } from "./content-lint.js";
 import {
   exists,
   isSymlink,
+  projectMarkdownFiles,
   readSymlink,
   readUtf8,
   removeFile,
-  walkFiles,
   writeUtf8,
 } from "./io.js";
-import { rel, toPosix } from "./path-utils.js";
+import { toPosix } from "./path-utils.js";
 import { ContextError, formatContextError } from "./errors.js";
 import {
   applySkillMirrors,
@@ -41,23 +41,11 @@ import type {
 } from "./types.js";
 
 const GENERATED_MARKER = "Source: .ai/context/scopes.json";
-const SKIP_DIRS = new Set([
-  ".git",
-  "node_modules",
-  "dist",
-  "coverage",
-  ".turbo",
-  ".next",
-  ".expo",
-  ".idea",
-  ".vscode",
-]);
 
 function gatherGeneratedFiles(cwd: string): string[] {
-  return walkFiles(cwd, SKIP_DIRS)
-    .filter((abs) => abs.endsWith(".md"))
-    .filter((abs) => readUtf8(abs).includes(GENERATED_MARKER))
-    .map((abs) => rel(cwd, abs));
+  return projectMarkdownFiles(cwd).filter((file) =>
+    readUtf8(path.join(cwd, file)).includes(GENERATED_MARKER),
+  );
 }
 
 function writeOutputs(
