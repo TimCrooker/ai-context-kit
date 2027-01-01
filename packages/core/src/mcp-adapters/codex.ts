@@ -18,6 +18,12 @@ function tomlArray(values: string[]): string {
   return "[" + values.map(tomlString).join(", ") + "]";
 }
 
+const TOML_BARE_KEY_RE = /^[A-Za-z0-9_-]+$/;
+
+function tomlKey(key: string): string {
+  return TOML_BARE_KEY_RE.test(key) ? key : tomlString(key);
+}
+
 function tomlInlineTable(entries: Record<string, string>): string {
   const pairs = Object.keys(entries)
     .sort((a, b) => a.localeCompare(b))
@@ -26,8 +32,12 @@ function tomlInlineTable(entries: Record<string, string>): string {
 }
 
 function computeCodexRelativeCwd(repoRelCwd: string): string {
-  const normalized = path.posix.normalize(toPosix(repoRelCwd));
-  const rel = path.posix.relative(".codex", normalized);
+  const posix = toPosix(repoRelCwd);
+  if (path.posix.isAbsolute(posix) || /^[A-Za-z]:\//.test(posix)) {
+    return repoRelCwd;
+  }
+  const normalized = path.posix.normalize(posix);
+  const rel = path.posix.relative("/.codex", path.posix.resolve("/", normalized));
   return rel === "" ? "." : rel;
 }
 
@@ -102,9 +112,10 @@ function renderServer(s: McpServer, options?: McpRenderOptions): string {
   }
 
   if (staticEnv.length > 0) {
+    staticEnv.sort(([a], [b]) => a.localeCompare(b));
     lines.push(`[mcp_servers.${s.name}.env]`);
     for (const [key, value] of staticEnv) {
-      lines.push(`${key} = ${tomlString(value)}`);
+      lines.push(`${tomlKey(key)} = ${tomlString(value)}`);
     }
   }
 

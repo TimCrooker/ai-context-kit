@@ -125,8 +125,11 @@ export function computeMaxDocChainBytes(
   cwd: string,
   docName: "AGENTS" | "CLAUDE",
   pendingOutputs?: ReadonlyArray<{ path: string; content: string }>,
+  excludedPaths?: ReadonlySet<string>,
 ): number {
-  const files = projectMarkdownFiles(cwd);
+  const files = projectMarkdownFiles(cwd).filter(
+    (file) => !excludedPaths?.has(toPosix(file)),
+  );
   const summary = summarize(cwd, files, docName, Number.MAX_SAFE_INTEGER, pendingOutputs);
   return summary.worst.totalBytes;
 }

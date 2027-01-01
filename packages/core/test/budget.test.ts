@@ -138,4 +138,59 @@ describe("accurate budgets and auto-sizing", () => {
     expect(doc.issues).toEqual([]);
     expect(doc.suggestions.join("\n")).toMatch(/approaching limit/);
   });
+
+  it("excludes removed generated orphan markdown files when auto-sizing project_doc_max_bytes during build --remove-orphans", () => {
+    writeUtf8(
+      path.join(tmp, ".ai/context/modules/010-overview.md"),
+      "---\nid: overview\ntargets: [root]\norder: 10\n---\n\n# Overview\n\nCompact root.\n",
+    );
+    writeUtf8(
+      path.join(tmp, ".ai/context/scopes.json"),
+      JSON.stringify({ version: 1, scopes: [] }),
+    );
+    writeUtf8(
+      path.join(tmp, ".ai/context/manifest.json"),
+      JSON.stringify({
+        version: 1,
+        modulesDir: ".ai/context/modules",
+        scopesFile: ".ai/context/scopes.json",
+        targets: { root: "AGENTS.md" },
+        codex: { projectDocMaxBytes: "auto" },
+      }),
+    );
+
+    // Seed an 8 KB orphaned generated AGENTS.md in apps/old/
+    const orphanContent = [
+      "<!--",
+      "  GENERATED FILE: Do not edit directly.",
+      "  Source: .ai/context/scopes.json",
+      "  Build: ai-context build",
+      "-->",
+      "",
+      "# Old Scope",
+      "",
+      "x".repeat(8192),
+      "",
+    ].join("\n");
+    writeUtf8(path.join(tmp, "apps/old/AGENTS.md"), orphanContent);
+
+    // Dry run with removeOrphans reports deletion without deleting on disk
+    const dry = buildAll(tmp, { removeOrphans: true, dryRun: true });
+    expect(dry.removed).toContain("apps/old/AGENTS.md");
+    expect(fs.existsSync(path.join(tmp, "apps/old/AGENTS.md"))).toBe(true);
+
+    // Live build --remove-orphans deletes orphan and sizes .codex/config.toml without it
+    const res = buildAll(tmp, { removeOrphans: true });
+    expect(res.removed).toContain("apps/old/AGENTS.md");
+    expect(fs.existsSync(path.join(tmp, "apps/old/AGENTS.md"))).toBe(false);
+
+    const expectedBytes = fs.readFileSync(path.join(tmp, "AGENTS.md")).length;
+    expect(parseProjectDocMaxBytes(tmp)).toBe(expectedBytes);
+    expect(expectedBytes).toBeLessThan(8192);
+
+    // Immediate strict verify must pass cleanly
+    const verify = verifyAll(tmp, { strictCodexConfig: true });
+    expect(verify.ok).toBe(true);
+    expect(verify.errors).toEqual([]);
+  });
 });

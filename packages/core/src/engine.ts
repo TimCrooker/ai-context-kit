@@ -118,11 +118,17 @@ function resolveExpectedProjectDocMaxBytes(
   cwd: string,
   manifest: Manifest,
   docOutputs: GeneratedOutput[],
+  excludedPaths?: ReadonlySet<string>,
 ): number | null {
   const configured = manifest.codex?.projectDocMaxBytes;
   if (configured === undefined) return null;
   if (configured === "auto") {
-    const computed = computeMaxDocChainBytes(cwd, "AGENTS", docOutputs);
+    const computed = computeMaxDocChainBytes(
+      cwd,
+      "AGENTS",
+      docOutputs,
+      excludedPaths,
+    );
     return computed > 0 ? computed : AI_CONTEXT_DEFAULT_MAX_BYTES;
   }
   return configured;
@@ -265,6 +271,7 @@ function buildFromContext(
   options: BuildOptions,
 ): BuildResult {
   const result = writeOutputs(cwd, ctx.docOutputs, options);
+  const removedMarkdownOrphans = [...result.removed];
   result.warnings.push(...ctx.wiringWarnings);
 
   if (ctx.manifest.skills) {
@@ -347,9 +354,31 @@ function buildFromContext(
     }
   }
 
-  if (ctx.auxOutputs.length > 0) {
+  let auxOutputs = ctx.auxOutputs;
+  if (
+    options.removeOrphans &&
+    removedMarkdownOrphans.length > 0 &&
+    ctx.manifest.codex?.projectDocMaxBytes === "auto"
+  ) {
+    const recomputedMaxBytes = resolveExpectedProjectDocMaxBytes(
+      cwd,
+      ctx.manifest,
+      ctx.docOutputs,
+      new Set(removedMarkdownOrphans.map((p) => toPosix(p))),
+    );
+    if (recomputedMaxBytes !== ctx.expectedProjectDocMaxBytes) {
+      auxOutputs = planAuxiliaryOutputs(
+        cwd,
+        ctx.manifest,
+        ctx.mcpRegistry,
+        recomputedMaxBytes,
+      );
+    }
+  }
+
+  if (auxOutputs.length > 0) {
     // Never pass removeOrphans here: writeOutputs' orphan scan checks markdown files.
-    const auxResult = writeOutputs(cwd, ctx.auxOutputs, {
+    const auxResult = writeOutputs(cwd, auxOutputs, {
       ...options,
       removeOrphans: false,
     });
@@ -863,7 +892,13 @@ export function doctor(
   }
 
   // 4. Orphaned source markdown files
-  for (const orphan of findOrphanedSources(cwd, ctx.manifest, ctx.scopeManifest)) {
+  const generatedDocPaths = new Set(ctx.docOutputs.map((o) => toPosix(o.path)));
+  for (const orphan of findOrphanedSources(
+    cwd,
+    ctx.manifest,
+    ctx.scopeManifest,
+    generatedDocPaths,
+  )) {
     addSuggestion(orphan);
   }
 
@@ -981,68 +1016,73 @@ export function initProject(
   options: InitOptions = {},
 ): string[] {
   const written: string[] = [];
+  const manifestAbs = path.join(cwd, ".ai/context/manifest.json");
+  const hasExistingManifest = exists(manifestAbs);
 
   // In upgrade mode, check if existing manifest explicitly opts out of metaSkill.
   let existingMetaSkillDisabled = false;
-  if (options.upgrade) {
-    const manifestAbs = path.join(cwd, ".ai/context/manifest.json");
-    if (exists(manifestAbs)) {
-      try {
-        const parsed = JSON.parse(readUtf8(manifestAbs)) as {
-          skills?: { metaSkill?: boolean };
-        };
-        if (parsed.skills?.metaSkill === false) {
-          existingMetaSkillDisabled = true;
-        }
-      } catch {
-        // ignore parse error; handled downstream
+  if (options.upgrade && hasExistingManifest) {
+    try {
+      const parsed = JSON.parse(readUtf8(manifestAbs)) as {
+        skills?: { metaSkill?: boolean };
+      };
+      if (parsed.skills?.metaSkill === false) {
+        existingMetaSkillDisabled = true;
       }
+    } catch {
+      // ignore parse error; handled downstream
     }
   }
 
   for (const file of template.files) {
     const abs = path.join(cwd, file.path);
     const fileExists = fs.existsSync(abs);
+    const isManifestFile = file.path === ".ai/context/manifest.json";
     const isMetaSkillFile = isBundledMetaSkillPath(file.path);
     const isSchemaFile = isRepoSchemaPath(file.path);
     const normalizedContent = file.content.endsWith("\n")
       ? file.content
       : `${file.content}\n`;
 
-    if (fileExists && !options.force) {
-      if (options.upgrade) {
-        if (file.path === ".ai/context/manifest.json") {
-          if (upgradeExistingManifest(abs, file.content)) {
-            written.push(file.path);
-          }
-          continue;
+    if (options.upgrade && hasExistingManifest && !options.force) {
+      if (isManifestFile) {
+        if (upgradeExistingManifest(abs, file.content)) {
+          written.push(file.path);
         }
-        if (isSchemaFile) {
-          if (readUtf8(abs) !== normalizedContent) {
-            writeUtf8(abs, normalizedContent);
-            written.push(file.path);
-          }
-          continue;
-        }
-        if (isMetaSkillFile && options.refreshMetaSkill) {
+        continue;
+      }
+      if (isSchemaFile) {
+        if (!fileExists || readUtf8(abs) !== normalizedContent) {
           writeUtf8(abs, normalizedContent);
           written.push(file.path);
         }
-        continue; // preserve all other existing files in upgrade mode
+        continue;
+      }
+      if (isMetaSkillFile) {
+        if (fileExists) {
+          if (options.refreshMetaSkill) {
+            writeUtf8(abs, normalizedContent);
+            written.push(file.path);
+          }
+        } else if (!existingMetaSkillDisabled || options.refreshMetaSkill) {
+          writeUtf8(abs, normalizedContent);
+          written.push(file.path);
+        }
+        continue;
+      }
+      // Do not seed or overwrite template sample modules, rules, scopes, or dotfiles
+      // in an already-initialized repo.
+      continue;
+    }
+
+    if (fileExists && !options.force) {
+      if (options.upgrade) {
+        continue;
       }
       throw new ContextError(
         "AICTX_INIT_FAILED",
         `Refusing to overwrite existing file without --force: ${toPosix(path.relative(cwd, abs))}`,
       );
-    }
-
-    if (
-      options.upgrade &&
-      existingMetaSkillDisabled &&
-      isMetaSkillFile &&
-      !options.refreshMetaSkill
-    ) {
-      continue;
     }
 
     writeUtf8(abs, normalizedContent);

@@ -171,4 +171,61 @@ describe("codex adapter", () => {
     expect(out).toContain("enabled = true");
     expect(out).toContain("required = false");
   });
+
+  it("preserves absolute cwd as-is and computes relative cwd against virtual /.codex root", () => {
+    const out = codexAdapter.render([
+      {
+        name: "abs-posix",
+        transport: { type: "stdio", command: "node", cwd: "/opt/mcp/server" },
+        scope: "project",
+        targets: ["codex"],
+      },
+      {
+        name: "in-codex",
+        transport: { type: "stdio", command: "node", cwd: ".codex" },
+        scope: "project",
+        targets: ["codex"],
+      },
+      {
+        name: "rel-sub",
+        transport: { type: "stdio", command: "node", cwd: "./apps/api" },
+        scope: "project",
+        targets: ["codex"],
+      },
+    ]);
+    expect(out).toContain('[mcp_servers.abs-posix]\ncommand = "node"\ncwd = "/opt/mcp/server"');
+    expect(out).toContain('[mcp_servers.in-codex]\ncommand = "node"\ncwd = "."');
+    expect(out).toContain('[mcp_servers.rel-sub]\ncommand = "node"\ncwd = "../apps/api"');
+  });
+
+  it("sorts [mcp_servers.<name>.env] keys deterministically and quotes non-bare TOML keys", () => {
+    const out = codexAdapter.render([
+      {
+        name: "env-server",
+        transport: { type: "stdio", command: "node" },
+        scope: "project",
+        targets: ["codex"],
+        env: {
+          Z_KEY: "last",
+          "APP.ENV": "production",
+          A_KEY: "first",
+          "MY KEY": "spaced",
+          "BARE-KEY_1": "ok",
+        },
+      },
+    ]);
+    const envBlockStart = out.indexOf("[mcp_servers.env-server.env]");
+    expect(envBlockStart).toBeGreaterThan(-1);
+    const envBlock = out.slice(envBlockStart);
+    expect(envBlock).toContain(
+      [
+        "[mcp_servers.env-server.env]",
+        'A_KEY = "first"',
+        '"APP.ENV" = "production"',
+        'BARE-KEY_1 = "ok"',
+        '"MY KEY" = "spaced"',
+        'Z_KEY = "last"',
+      ].join("\n"),
+    );
+  });
 });

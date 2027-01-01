@@ -302,6 +302,24 @@ function symlinkMatchesSource(
   return false;
 }
 
+function createRawSymlink(
+  sourceDir: string,
+  linkPath: string,
+  expectedTarget: string,
+): void {
+  if (process.platform === "win32") {
+    fs.mkdirSync(path.dirname(linkPath), { recursive: true });
+    try {
+      fs.symlinkSync(expectedTarget, linkPath, "dir");
+    } catch {
+      fs.symlinkSync(path.resolve(sourceDir), linkPath, "junction");
+    }
+    return;
+  }
+
+  createSymlink(expectedTarget, linkPath);
+}
+
 /**
  * Create or update a symlink mirror. Returns `true` when the mirror was created or
  * updated, and `false` when an up-to-date symlink already existed.
@@ -320,8 +338,54 @@ export function createMirrorSymlink(
       }
       removeSymlink(mirrorPath);
     } else if (readCopyMirrorMarker(mirrorPath) !== null) {
-      // Upgrading a kit-managed copy-fallback mirror back to a symlink
-      fs.rmSync(mirrorPath, { recursive: true, force: true });
+      // Upgrading a kit-managed copy-fallback mirror back to a symlink:
+      // verify symlink creation via a temp sibling BEFORE removing/swapping the
+      // existing copy mirror so OS EPERM/EACCES leaves the copy mirror intact
+      // for idempotent copy-fallback.
+      const parentDir = path.dirname(mirrorPath);
+      const baseName = path.basename(mirrorPath);
+      const nonce = `${process.pid}-${crypto.randomBytes(6).toString("hex")}`;
+      const tempLink = path.join(parentDir, `.${baseName}.aictx-link-${nonce}`);
+      const backupDir = path.join(parentDir, `.${baseName}.aictx-bak-${nonce}`);
+
+      try {
+        createRawSymlink(sourceDir, tempLink, expectedTarget);
+      } catch (err) {
+        if (isSymlink(tempLink)) {
+          try {
+            removeSymlink(tempLink);
+          } catch {
+            // ignore cleanup error
+          }
+        }
+        throw err;
+      }
+
+      let movedToBackup = false;
+      try {
+        fs.renameSync(mirrorPath, backupDir);
+        movedToBackup = true;
+        fs.renameSync(tempLink, mirrorPath);
+      } catch (swapErr) {
+        if (isSymlink(tempLink)) {
+          try {
+            removeSymlink(tempLink);
+          } catch {
+            // ignore cleanup error
+          }
+        }
+        if (movedToBackup && !fs.existsSync(mirrorPath) && fs.existsSync(backupDir)) {
+          try {
+            fs.renameSync(backupDir, mirrorPath);
+          } catch {
+            // ignore rollback error
+          }
+        }
+        throw swapErr;
+      }
+
+      fs.rmSync(backupDir, { recursive: true, force: true });
+      return true;
     } else {
       throw new ContextError(
         "AICTX_SKILL_MIRROR_CONFLICT",
@@ -330,17 +394,7 @@ export function createMirrorSymlink(
     }
   }
 
-  if (process.platform === "win32") {
-    fs.mkdirSync(path.dirname(mirrorPath), { recursive: true });
-    try {
-      fs.symlinkSync(expectedTarget, mirrorPath, "dir");
-    } catch {
-      fs.symlinkSync(path.resolve(sourceDir), mirrorPath, "junction");
-    }
-    return true;
-  }
-
-  createSymlink(expectedTarget, mirrorPath);
+  createRawSymlink(sourceDir, mirrorPath, expectedTarget);
   return true;
 }
 

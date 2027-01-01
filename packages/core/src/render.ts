@@ -13,6 +13,7 @@ import type {
 import { resolveScopeIncludes } from "./config.js";
 import { loadMcpRegistry, renderMcpCatalog } from "./mcp.js";
 import { CODEX_CONFIG_PATH } from "./codex-config.js";
+import { advanceCodeFenceState, type ActiveCodeFence } from "./markdown-utils.js";
 import { discoverSkills } from "./skills.js";
 
 export interface GeneratedOutput {
@@ -107,17 +108,12 @@ function rewriteInlineDocRefs(body: string, includePath: string): string {
 function demoteHeadingsForSection(markdown: string, parentLevel: number): string {
   const lines = normalizeNewlines(markdown).split("\n");
   let minLevel = Infinity;
-  let activeFence: string | null = null;
+  let activeFence: ActiveCodeFence | null = null;
 
   for (const line of lines) {
-    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
-    if (fenceMatch) {
-      const marker = fenceMatch[1]![0]!;
-      if (activeFence === null) activeFence = marker;
-      else if (activeFence === marker) activeFence = null;
-      continue;
-    }
-    if (activeFence !== null) continue;
+    const { inFence, nextFence } = advanceCodeFenceState(line, activeFence);
+    activeFence = nextFence;
+    if (inFence) continue;
     const headingMatch = line.match(/^(#{1,6})(\s+)/);
     if (headingMatch) {
       minLevel = Math.min(minLevel, headingMatch[1]!.length);
@@ -133,14 +129,9 @@ function demoteHeadingsForSection(markdown: string, parentLevel: number): string
 
   return lines
     .map((line) => {
-      const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
-      if (fenceMatch) {
-        const marker = fenceMatch[1]![0]!;
-        if (activeFence === null) activeFence = marker;
-        else if (activeFence === marker) activeFence = null;
-        return line;
-      }
-      if (activeFence !== null) return line;
+      const { inFence, nextFence } = advanceCodeFenceState(line, activeFence);
+      activeFence = nextFence;
+      if (inFence) return line;
       const headingMatch = line.match(/^(#{1,6})(\s+.*)$/);
       if (!headingMatch) return line;
       const newLevel = Math.min(6, headingMatch[1]!.length + shift);
@@ -176,9 +167,9 @@ export function buildGeneratedFilesList(
     add(claudeRoot);
   }
 
-  const hasClaudeRules =
-    Boolean(scopeManifest?.claudeRulesDir) ||
-    Boolean(scopeManifest?.scopes.some((s) => Boolean(s.claudeRuleFile)));
+  const hasClaudeRules = Boolean(
+    scopeManifest?.scopes.some((s) => Boolean(s.claudeRuleFile)),
+  );
   if (hasClaudeRules) {
     const rulesDir = toPosix(scopeManifest?.claudeRulesDir ?? ".claude/rules").replace(
       /\/+$/,
@@ -206,10 +197,11 @@ export function buildGeneratedFilesList(
 function renderKitNotice(manifest: Manifest, scopeManifest?: ScopeManifest): string {
   const configuredMode = manifest.headers?.kitNotice;
   if (configuredMode === false) return "";
-  if (manifest.skills?.metaSkill === false) return "";
   if (configuredMode === undefined && !manifest.skills) return "";
 
   const mode = configuredMode ?? "full";
+  if (mode === "full" && manifest.skills?.metaSkill === false) return "";
+
   const buildCmd = getBuildCommand(manifest);
   const filesList = buildGeneratedFilesList(manifest, scopeManifest).join(", ");
 

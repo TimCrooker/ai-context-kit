@@ -5,10 +5,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   buildAll,
   doctor,
+  findBrokenLinks,
+  findOrphanedSources,
   lintContent,
   loadManifest,
   loadModules,
   loadScopeManifest,
+  stripFencedCodeBlocks,
 } from "../src/index.js";
 import { writeUtf8 } from "../src/io.js";
 import { copyFixture } from "./helpers.js";
@@ -193,6 +196,86 @@ describe("content lint", () => {
       ]),
     );
   });
+
+  it("handles CommonMark 4-backtick nested fences and inline triple-backtick spans in stripFencedCodeBlocks and lintContent", () => {
+    const sample = [
+      "````markdown",
+      "```bash",
+      "# shell comment",
+      "```",
+      "TODO inside outer four-backtick fence",
+      "````",
+      "",
+      "```inline``` text",
+      "",
+      "## Heading",
+      "TODO outside fence",
+    ].join("\n");
+
+    const stripped = stripFencedCodeBlocks(sample);
+    expect(stripped).not.toContain("# shell comment");
+    expect(stripped).not.toContain("TODO inside outer four-backtick fence");
+    expect(stripped).toContain("```inline``` text");
+    expect(stripped).toContain("## Heading");
+    expect(stripped).toContain("TODO outside fence");
+
+    const cwd = copyFixture();
+    const rulePath = path.join(cwd, ".ai/rules/security-core.md");
+    fs.writeFileSync(
+      rulePath,
+      [
+        "# Security",
+        "- rule 1",
+        "- rule 2",
+        "- rule 3",
+        "````markdown",
+        "```bash",
+        "# shell comment",
+        "```",
+        "TODO inside outer fence",
+        "````",
+        "```inline``` text",
+        "",
+        "## Verification",
+        "- pnpm test",
+        "",
+        "## Gotchas",
+        "- watch out",
+      ].join("\n"),
+      "utf8",
+    );
+    const ctx = loadFixtureContext(cwd);
+    expect(lintContent(cwd, ctx.manifest, ctx.scopeManifest, ctx.modules).suggestions).toEqual([]);
+  });
+
+  it("checks root-targeted modules for placeholder markers while honoring fenced code blocks and inline disables", () => {
+    const cwd = copyFixture();
+    const modPath = path.join(cwd, ".ai/context/modules/010-context-system.md");
+    const original = fs.readFileSync(modPath, "utf8");
+
+    // Placeholder inside fenced code block -> NOT flagged
+    fs.writeFileSync(modPath, `${original}\n\`\`\`ts\n// TODO: inside fence\n\`\`\`\n`, "utf8");
+    let ctx = loadFixtureContext(cwd);
+    expect(lintContent(cwd, ctx.manifest, ctx.scopeManifest, ctx.modules).suggestions).toEqual([]);
+
+    // Placeholder outside fence -> FLAGGED
+    fs.writeFileSync(modPath, `${original}\nTODO: document architecture\n`, "utf8");
+    ctx = loadFixtureContext(cwd);
+    expect(lintContent(cwd, ctx.manifest, ctx.scopeManifest, ctx.modules).suggestions).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining(".ai/context/modules/010-context-system.md: contains placeholder markers"),
+      ]),
+    );
+
+    // Inline disable for placeholders -> suppressed
+    fs.writeFileSync(
+      modPath,
+      `${original}\n<!-- ai-context-lint-disable placeholders -->\nTODO: intentionally ignored\n`,
+      "utf8",
+    );
+    ctx = loadFixtureContext(cwd);
+    expect(lintContent(cwd, ctx.manifest, ctx.scopeManifest, ctx.modules).suggestions).toEqual([]);
+  });
 });
 
 describe("doctor high-signal diagnostics", () => {
@@ -320,5 +403,103 @@ describe("doctor high-signal diagnostics", () => {
     expect(missingCount).toBe(1);
     const uniqueIssues = new Set(res.issues);
     expect(uniqueIssues.size).toBe(res.issues.length);
+  });
+
+  it("ignores inline backtick markdown links in findBrokenLinks while still flagging real links with inline-code labels", () => {
+    const cwd = makeTmp();
+    writeUtf8(
+      path.join(cwd, ".ai/context/modules/010-overview.md"),
+      [
+        "---",
+        "id: overview",
+        "targets: [root]",
+        "order: 10",
+        "---",
+        "# Overview",
+        "",
+        "Example syntax: `[label](does-not-exist.md)` and ``[double](also-missing.md)``.",
+        "Real broken link with code label: [`api.ts`](./real-missing.md).",
+      ].join("\n"),
+    );
+    writeUtf8(path.join(cwd, ".ai/context/scopes.json"), JSON.stringify({ version: 1, scopes: [] }));
+    writeUtf8(
+      path.join(cwd, ".ai/context/manifest.json"),
+      JSON.stringify({
+        version: 1,
+        modulesDir: ".ai/context/modules",
+        scopesFile: ".ai/context/scopes.json",
+        targets: { root: "AGENTS.md" },
+      }),
+    );
+
+    const { manifest, scopeManifest, modules } = loadFixtureContext(cwd);
+    const broken = findBrokenLinks(cwd, manifest, scopeManifest, modules, []);
+    expect(broken).toEqual([
+      ".ai/context/modules/010-overview.md: broken link './real-missing.md'",
+    ]);
+  });
+
+  it("excludes generated doc files and scope-referenced nested module files in findOrphanedSources", () => {
+    const cwd = makeTmp();
+    writeUtf8(
+      path.join(cwd, ".ai/context/modules/010-overview.md"),
+      "---\nid: overview\ntargets: [root]\norder: 10\n---\n# Overview\n",
+    );
+    // Nested inside modulesDir, one referenced by scopes.json and one genuinely orphaned
+    writeUtf8(path.join(cwd, ".ai/context/modules/scopes/api.md"), "# API\n");
+    writeUtf8(path.join(cwd, ".ai/context/modules/scopes/unused.md"), "# Unused\n");
+    // Scope include sitting in the same directory as generated AGENTS.md / CLAUDE.md / overrides
+    writeUtf8(path.join(cwd, "apps/web/web-rules.md"), "# Web\n");
+    writeUtf8(path.join(cwd, "apps/web/AGENTS.override.md"), "# Override\n");
+    writeUtf8(path.join(cwd, "apps/web/CLAUDE.override.md"), "# Override\n");
+    writeUtf8(path.join(cwd, "apps/web/CUSTOM_GEN.md"), "# Custom Generated\n");
+    writeUtf8(
+      path.join(cwd, ".ai/context/scopes.json"),
+      JSON.stringify({
+        version: 1,
+        scopes: [
+          {
+            id: "api",
+            codexTarget: "api",
+            includes: [".ai/context/modules/scopes/api.md"],
+            codexAgents: ["apps/api/AGENTS.md"],
+            claudeMemories: ["apps/api/CLAUDE.md"],
+          },
+          {
+            id: "web",
+            codexTarget: "web",
+            includes: ["apps/web/web-rules.md"],
+            codexAgents: ["apps/web/AGENTS.md"],
+            claudeMemories: ["apps/web/CLAUDE.md"],
+          },
+        ],
+      }),
+    );
+    writeUtf8(
+      path.join(cwd, ".ai/context/manifest.json"),
+      JSON.stringify({
+        version: 1,
+        modulesDir: ".ai/context/modules",
+        scopesFile: ".ai/context/scopes.json",
+        targets: {
+          root: "AGENTS.md",
+          api: "apps/api/AGENTS.md",
+          web: "apps/web/AGENTS.md",
+        },
+      }),
+    );
+
+    buildAll(cwd);
+    const { manifest, scopeManifest } = loadFixtureContext(cwd);
+    const orphans = findOrphanedSources(
+      cwd,
+      manifest,
+      scopeManifest,
+      new Set(["apps/web/CUSTOM_GEN.md"]),
+    );
+
+    expect(orphans).toEqual([
+      "Orphaned module file: .ai/context/modules/scopes/unused.md (nested inside .ai/context/modules — loadModules only reads direct *.md files)",
+    ]);
   });
 });

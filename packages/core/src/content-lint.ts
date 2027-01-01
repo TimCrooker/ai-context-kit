@@ -3,6 +3,11 @@ import path from "node:path";
 import { exists, readUtf8 } from "./io.js";
 import { resolveScopeIncludes } from "./config.js";
 import { toPosix } from "./path-utils.js";
+import {
+  advanceCodeFenceState,
+  stripInlineCodeSpans,
+  type ActiveCodeFence,
+} from "./markdown-utils.js";
 import { mirrorAgentId } from "./skills.js";
 import type { ContextModule, Manifest, ScopeManifest, SkillSource } from "./types.js";
 
@@ -38,24 +43,12 @@ const RULE_ALIASES: Record<string, string> = {
 export function stripFencedCodeBlocks(content: string): string {
   const lines = content.replace(/\r\n?/g, "\n").split("\n");
   const out: string[] = [];
-  let activeFence: string | null = null;
+  let activeFence: ActiveCodeFence | null = null;
 
   for (const line of lines) {
-    const match = line.match(/^\s*(`{3,}|~{3,})/);
-    if (match) {
-      const marker = match[1]![0]!;
-      if (activeFence === null) {
-        activeFence = marker;
-        out.push("");
-        continue;
-      }
-      if (activeFence === marker) {
-        activeFence = null;
-        out.push("");
-        continue;
-      }
-    }
-    out.push(activeFence === null ? line : "");
+    const { inFence, nextFence } = advanceCodeFenceState(line, activeFence);
+    activeFence = nextFence;
+    out.push(inFence ? "" : line);
   }
 
   return out.join("\n");
@@ -253,6 +246,15 @@ export function lintContent(
         );
       }
     }
+
+    if (checkPlaceholders && !isRuleDisabled(disables, "placeholders")) {
+      const codeStripped = stripFencedCodeBlocks(mod.body);
+      if (PLACEHOLDER_PATTERN.test(codeStripped)) {
+        suggestions.push(
+          `${posixPath}: contains placeholder markers (TODO/FIXME) — fill in real content or remove`,
+        );
+      }
+    }
   }
 
   return { suggestions };
@@ -355,11 +357,12 @@ export function findBrokenLinks(
     if (isRuleDisabled(disables, "brokenLinks")) continue;
 
     const stripped = stripFencedCodeBlocks(raw);
+    const strippedForMdLinks = stripInlineCodeSpans(stripped);
     const seenTargets = new Set<string>();
 
-    // 1. Markdown links: [label](target)
+    // 1. Markdown links: [label](target) — ignore inline backtick code spans
     const mdLinkRegex = /(?<!!)\[[^\]]+\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
-    for (const match of stripped.matchAll(mdLinkRegex)) {
+    for (const match of strippedForMdLinks.matchAll(mdLinkRegex)) {
       const target = match[1]!;
       if (isSkippableLinkTarget(target) || seenTargets.has(target)) continue;
       seenTargets.add(target);
@@ -398,45 +401,110 @@ export function findBrokenLinks(
   return warnings;
 }
 
+const GENERATED_DOC_BASENAMES = new Set([
+  "AGENTS.md",
+  "CLAUDE.md",
+  "AGENTS.override.md",
+  "CLAUDE.override.md",
+]);
+
+function normalizeRepoRel(filePath: string): string {
+  return toPosix(filePath).replace(/^\.\//, "");
+}
+
+function collectKnownGeneratedPaths(
+  manifest: Manifest,
+  scopeManifest: ScopeManifest,
+  extraGeneratedPaths?: ReadonlySet<string>,
+): Set<string> {
+  const generated = new Set<string>();
+  const add = (p?: string | null): void => {
+    if (p) generated.add(normalizeRepoRel(p));
+  };
+
+  if (extraGeneratedPaths) {
+    for (const p of extraGeneratedPaths) add(p);
+  }
+  for (const targetPath of Object.values(manifest.targets)) {
+    add(targetPath);
+  }
+  if (manifest.claudeOutput !== null && manifest.claudeOutput !== false) {
+    add(typeof manifest.claudeOutput === "string" ? manifest.claudeOutput : "CLAUDE.md");
+  }
+  for (const scope of scopeManifest.scopes) {
+    for (const p of scope.codexAgents ?? []) add(p);
+    for (const p of scope.claudeMemories ?? []) add(p);
+    if (scope.claudeRuleFile && scopeManifest.claudeRulesDir) {
+      add(path.posix.join(toPosix(scopeManifest.claudeRulesDir), scope.claudeRuleFile));
+    }
+  }
+  return generated;
+}
+
 export function findOrphanedSources(
   cwd: string,
   manifest: Manifest,
   scopeManifest: ScopeManifest,
+  generatedOutputPaths?: ReadonlySet<string>,
 ): string[] {
   if (manifest.doctor?.rules?.orphanedSources === false) return [];
   const ignorePaths = manifest.doctor?.ignorePaths;
   const warnings: string[] = [];
+  const reported = new Set<string>();
 
   const referencedIncludes = new Set<string>();
   const includeDirs = new Set<string>();
+  const generatedPaths = collectKnownGeneratedPaths(
+    manifest,
+    scopeManifest,
+    generatedOutputPaths,
+  );
 
   for (const scope of scopeManifest.scopes) {
     for (const inc of [
       ...resolveScopeIncludes(scope, "codex"),
       ...resolveScopeIncludes(scope, "claude"),
     ]) {
-      const norm = toPosix(inc).replace(/^\.\//, "");
+      const norm = normalizeRepoRel(inc);
       referencedIncludes.add(norm);
       includeDirs.add(path.posix.dirname(norm));
     }
   }
 
-  // Also inspect nested subdirectories inside modulesDir (loadModules only reads top-level .md)
+  // Also inspect nested subdirectories inside modulesDir (loadModules only reads top-level .md),
+  // treating any file referenced by scopes.json or generated output as non-orphaned.
   const modulesDirAbs = path.join(cwd, manifest.modulesDir);
   if (fs.existsSync(modulesDirAbs)) {
+    const scanNestedModules = (dirAbs: string): void => {
+      for (const entry of fs.readdirSync(dirAbs, { withFileTypes: true })) {
+        if (entry.name.startsWith(".")) continue;
+        const entryAbs = path.join(dirAbs, entry.name);
+        if (entry.isDirectory()) {
+          scanNestedModules(entryAbs);
+          continue;
+        }
+        if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+        if (entry.name.toUpperCase() === "README.MD") continue;
+        if (GENERATED_DOC_BASENAMES.has(entry.name)) continue;
+        const relPath = normalizeRepoRel(path.relative(cwd, entryAbs));
+        if (
+          generatedPaths.has(relPath) ||
+          referencedIncludes.has(relPath) ||
+          isPathIgnored(relPath, ignorePaths) ||
+          reported.has(relPath)
+        ) {
+          continue;
+        }
+        reported.add(relPath);
+        warnings.push(
+          `Orphaned module file: ${relPath} (nested inside ${toPosix(manifest.modulesDir)} — loadModules only reads direct *.md files)`,
+        );
+      }
+    };
+
     for (const entry of fs.readdirSync(modulesDirAbs, { withFileTypes: true })) {
       if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
-      const subDir = path.join(modulesDirAbs, entry.name);
-      for (const subEntry of fs.readdirSync(subDir, { withFileTypes: true })) {
-        if (subEntry.isFile() && subEntry.name.endsWith(".md")) {
-          const relPath = toPosix(path.relative(cwd, path.join(subDir, subEntry.name)));
-          if (!isPathIgnored(relPath, ignorePaths)) {
-            warnings.push(
-              `Orphaned module file: ${relPath} (nested inside ${toPosix(manifest.modulesDir)} — loadModules only reads direct *.md files)`,
-            );
-          }
-        }
-      }
+      scanNestedModules(path.join(modulesDirAbs, entry.name));
     }
   }
 
@@ -449,9 +517,17 @@ export function findOrphanedSources(
     for (const entry of fs.readdirSync(dirAbs, { withFileTypes: true })) {
       if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
       if (entry.name.startsWith(".") || entry.name.toUpperCase() === "README.MD") continue;
-      const relPath = toPosix(path.posix.join(dirRel, entry.name));
-      if (isPathIgnored(relPath, ignorePaths)) continue;
+      if (GENERATED_DOC_BASENAMES.has(entry.name)) continue;
+      const relPath = normalizeRepoRel(path.posix.join(dirRel, entry.name));
+      if (
+        generatedPaths.has(relPath) ||
+        reported.has(relPath) ||
+        isPathIgnored(relPath, ignorePaths)
+      ) {
+        continue;
+      }
       if (!referencedIncludes.has(relPath)) {
+        reported.add(relPath);
         warnings.push(
           `Orphaned source file: ${relPath} (not referenced by any scope in ${toPosix(manifest.scopesFile)})`,
         );

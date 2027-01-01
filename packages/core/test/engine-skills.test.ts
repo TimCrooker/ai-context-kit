@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildAll, diffGenerated, doctor, verifyAll } from "../src/engine.js";
 import { ContextError } from "../src/errors.js";
 
@@ -178,5 +178,44 @@ describe("buildAll with skills", () => {
     const removed = buildAll(tmp, { removeOrphans: true });
     expect(removed.removed).toContain(".agents/skills/demo");
     expect(fs.existsSync(path.join(tmp, ".agents/skills/demo"))).toBe(false);
+  });
+
+  it("stays idempotent on Run 2 under real OS EPERM from fs.symlinkSync without AI_CONTEXT_FORCE_COPY_FALLBACK", () => {
+    delete process.env.AI_CONTEXT_FORCE_COPY_FALLBACK;
+    const eperm = Object.assign(new Error("EPERM: operation not permitted, symlink"), {
+      code: "EPERM",
+    });
+    const spy = vi.spyOn(fs, "symlinkSync").mockImplementation(() => {
+      throw eperm;
+    });
+
+    try {
+      // Run 1: symlink fails with EPERM -> falls back to copy mirror
+      const run1 = buildAll(tmp);
+      expect(run1.upToDate).toBe(false);
+      expect(run1.written).toContain(".agents/skills/demo");
+      expect(run1.written).toContain(".claude/skills/demo");
+      expect(run1.warnings.some((w) => w.includes("copy-fallback"))).toBe(true);
+      expect(fs.lstatSync(path.join(tmp, ".agents/skills/demo")).isSymbolicLink()).toBe(false);
+      expect(fs.existsSync(path.join(tmp, ".agents/skills/demo/.ai-context-mirror.json"))).toBe(true);
+
+      // Run 2 under the same EPERM: existing copy mirror must NOT be deleted before symlink succeeds
+      const run2 = buildAll(tmp);
+      expect(run2.upToDate).toBe(true);
+      expect(run2.written).toEqual([]);
+      expect(run2.warnings).toEqual([]);
+      expect(run2.unchanged).toContain(".agents/skills/demo");
+      expect(run2.unchanged).toContain(".claude/skills/demo");
+      expect(verifyAll(tmp).ok).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+
+    // Run 3 once symlink privileges are available: cleanly upgrades copy mirror to symlink
+    const run3 = buildAll(tmp);
+    expect(run3.upToDate).toBe(false);
+    expect(run3.written).toContain(".agents/skills/demo");
+    expect(fs.lstatSync(path.join(tmp, ".agents/skills/demo")).isSymbolicLink()).toBe(true);
+    expect(buildAll(tmp).upToDate).toBe(true);
   });
 });

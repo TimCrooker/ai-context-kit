@@ -5,9 +5,11 @@ import {
   extractCodexMcpSecretCandidates,
   hasChildAgentsMdEnabled,
   mergeCodexMcpBlock,
+  parseTomlDocument,
   parseTopLevelProjectDocMaxBytes,
   upsertTopLevelProjectDocMaxBytes,
 } from "../src/codex-config.js";
+import { scanGeneratedMcpSecrets } from "../src/mcp.js";
 import { ContextError } from "../src/errors.js";
 
 describe("codex-config TOML helpers", () => {
@@ -184,5 +186,88 @@ describe("codex-config TOML helpers", () => {
     expect(fields).not.toContain("command");
     expect(fields).not.toContain("args");
     expect(fields).not.toContain("env_vars");
+  });
+
+  it("throws AICTX_MCP_CONFIG_CONFLICT on [mcp_servers] inline-table and dotted-root collisions", () => {
+    const tableInline = [
+      "[mcp_servers]",
+      'my-server = { command = "x" }',
+      "",
+    ].join("\n");
+    try {
+      mergeCodexMcpBlock(tableInline, '[mcp_servers.my-server]\ncommand = "managed"', ["my-server"]);
+      expect.fail("expected conflict error for [mcp_servers] inline table");
+    } catch (err) {
+      expect(err).toBeInstanceOf(ContextError);
+      expect((err as ContextError).code).toBe("AICTX_MCP_CONFIG_CONFLICT");
+    }
+
+    const dottedRoot = 'mcp_servers.my-server = { command = "x" }\n';
+    try {
+      mergeCodexMcpBlock(dottedRoot, '[mcp_servers.my-server]\ncommand = "managed"', ["my-server"]);
+      expect.fail("expected conflict error for dotted-root inline table");
+    } catch (err) {
+      expect(err).toBeInstanceOf(ContextError);
+      expect((err as ContextError).code).toBe("AICTX_MCP_CONFIG_CONFLICT");
+    }
+
+    // Unrelated manual server under [mcp_servers] does NOT collide
+    const nonColliding = '[mcp_servers]\nother-server = { command = "y" }\n';
+    const merged = mergeCodexMcpBlock(
+      nonColliding,
+      '[mcp_servers.my-server]\ncommand = "managed"',
+      ["my-server"],
+    );
+    expect(merged).toContain('other-server = { command = "y" }');
+    expect(merged).toContain("[mcp_servers.my-server]");
+  });
+
+  it("handles 4-quote and 5-quote TOML multiline string endings and strips trailing comments", () => {
+    const toml = [
+      'four_basic = """hello "world"""" # trailing comment 1',
+      'five_basic = """hello ""world""""" # trailing comment 2',
+      "four_lit = '''hello 'world'''' # trailing comment 3",
+      "five_lit = '''hello ''world''''' # trailing comment 4",
+      'multiline_four = """',
+      'line with "quote"""" # comment after close',
+      "project_doc_max_bytes = 50000",
+      "",
+    ].join("\n");
+
+    const doc = parseTomlDocument(toml);
+    const byKey = Object.fromEntries(doc.assignments.map((a) => [a.key, a.rawValue]));
+    expect(byKey.four_basic).toBe('"""hello "world""""');
+    expect(byKey.five_basic).toBe('"""hello ""world"""""');
+    expect(byKey.four_lit).toBe("'''hello 'world''''");
+    expect(byKey.five_lit).toBe("'''hello ''world'''''");
+    expect(parseTopLevelProjectDocMaxBytes(toml)).toBe(50000);
+  });
+
+  it("extracts inline env = { ... } secret candidates under [mcp_servers.<name>]", () => {
+    const toml = [
+      "[mcp_servers.demo]",
+      'command = "node"',
+      'env = { TOKEN = "ghp_abcdefghijklmnopqrstuvwxyz0123456789", LOG_LEVEL = "info" }',
+      "",
+    ].join("\n");
+    const candidates = extractCodexMcpSecretCandidates(toml);
+    expect(candidates).toEqual(
+      expect.arrayContaining([
+        {
+          server: "demo",
+          field: "env.TOKEN",
+          value: "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+          isUrl: false,
+        },
+        {
+          server: "demo",
+          field: "env.LOG_LEVEL",
+          value: "info",
+          isUrl: false,
+        },
+      ]),
+    );
+    const leaks = scanGeneratedMcpSecrets(".codex/config.toml", toml);
+    expect(leaks).toEqual([".codex/config.toml (mcp_servers.demo.env.TOKEN)"]);
   });
 });

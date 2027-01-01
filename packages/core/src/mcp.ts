@@ -21,6 +21,8 @@ const ENV_REF_GLOBAL = /\$\{[A-Za-z_][A-Za-z0-9_]*\}/g;
 const STRONG_SECRET_PATTERN =
   /(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{16,}|gho_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{16}|-----BEGIN(?:\s+[A-Z0-9]+)*\s+PRIVATE KEY-----|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})/;
 const LONG_TOKEN_PATTERN = /[A-Za-z0-9+/_=-]{32,}/g;
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function shannonEntropy(input: string): number {
   const counts = new Map<string, number>();
@@ -35,14 +37,53 @@ function shannonEntropy(input: string): number {
   return entropy;
 }
 
+function isLowercaseMultiWordIdentifier(token: string): boolean {
+  if (
+    !/^[a-z0-9]+(?:-[a-z0-9]+){2,}$/.test(token) &&
+    !/^[a-z0-9]+(?:_[a-z0-9]+){2,}$/.test(token)
+  ) {
+    return false;
+  }
+  const segments = token.split(/[-_]/);
+  const wordSegments = segments.filter((s) => /^[a-z]{2,}$/.test(s));
+  const hasSuspiciousBlob = segments.some(
+    (s) => s.length >= 16 && /[a-z]/.test(s) && /[0-9]/.test(s),
+  );
+  return wordSegments.length >= 2 && !hasSuspiciousBlob;
+}
+
+function isOrdinaryLowercasePath(token: string): boolean {
+  if (!token.includes("/") || token.includes("=") || token.includes("+")) {
+    return false;
+  }
+  // Mixed-case tokens containing `/` (e.g. base64 secrets) are NOT exempted.
+  if (!/^[a-z0-9_/-]+$/.test(token)) {
+    return false;
+  }
+  const segments = token.split("/").filter(Boolean);
+  if (segments.length < 2) {
+    return false;
+  }
+  const hasRandomBlobSegment = segments.some(
+    (s) => s.length >= 24 && /^[a-z0-9]+$/.test(s) && /[a-z]/.test(s) && /[0-9]/.test(s),
+  );
+  return !hasRandomBlobSegment;
+}
+
 function hasHighEntropyToken(value: string): boolean {
   for (const match of value.matchAll(LONG_TOKEN_PATTERN)) {
     const token = match[0];
-    // Ignore file paths or URL-like slash-heavy strings and plain ALL_CAPS_IDENTIFIERS
-    if (token.includes("/") && !token.includes("=") && !token.includes("+")) {
+    if (UUID_PATTERN.test(token)) {
       continue;
     }
-    if (/^[A-Z0-9_]+$/.test(token) || /^[a-z-]+$/.test(token)) {
+    if (isOrdinaryLowercasePath(token)) {
+      continue;
+    }
+    if (
+      /^[A-Z0-9_]+$/.test(token) ||
+      /^[a-z-]+$/.test(token) ||
+      isLowercaseMultiWordIdentifier(token)
+    ) {
       continue;
     }
     const classes =

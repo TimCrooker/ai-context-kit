@@ -66,16 +66,26 @@ function stripTomlCommentAndAdvance(
         continue;
       }
       if (line.startsWith('"""', i)) {
+        // Per TOML spec, up to 2 quotes may immediately precede the closing `"""`
+        // (consuming 3–5 consecutive quotes cleanly).
+        let runEnd = i + 3;
+        while (runEnd < line.length && line[runEnd] === '"' && runEnd - i < 5) {
+          runEnd++;
+        }
         current = null;
-        i += 2;
+        i = runEnd - 1;
       }
       continue;
     }
 
     if (current === "'''") {
       if (line.startsWith("'''", i)) {
+        let runEnd = i + 3;
+        while (runEnd < line.length && line[runEnd] === "'" && runEnd - i < 5) {
+          runEnd++;
+        }
         current = null;
-        i += 2;
+        i = runEnd - 1;
       }
       continue;
     }
@@ -550,6 +560,16 @@ function detectExternalMcpCollisions(
   for (const assignment of doc.assignments) {
     if (assignment.inFence) continue;
     if (
+      assignment.section.length === 1 &&
+      assignment.section[0] === "mcp_servers" &&
+      managedSet.has(assignment.key)
+    ) {
+      throw new ContextError(
+        "AICTX_MCP_CONFIG_CONFLICT",
+        `Manual mcp_servers.${assignment.key} setting in ${CODEX_CONFIG_PATH} collides with managed server '${assignment.key}' from .ai/mcp.json. Remove the manual setting or rename the server.`,
+      );
+    }
+    if (
       assignment.section[0] === "mcp_servers" &&
       assignment.section[1] &&
       managedSet.has(assignment.section[1])
@@ -760,6 +780,18 @@ export function extractCodexMcpSecretCandidates(
             candidates.push({
               server,
               field: `http_headers.${hdr}`,
+              value: val,
+              isUrl: false,
+            });
+          }
+        }
+      } else if (assignment.key === "env") {
+        const table = parseTomlInlineTable(assignment.rawValue);
+        if (table) {
+          for (const [envKey, val] of Object.entries(table)) {
+            candidates.push({
+              server,
+              field: `env.${envKey}`,
               value: val,
               isUrl: false,
             });
