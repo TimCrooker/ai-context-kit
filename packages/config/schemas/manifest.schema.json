@@ -20,8 +20,18 @@
       "minLength": 1
     },
     "claudeOutput": {
-      "type": "string",
-      "minLength": 1
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "null"
+        },
+        {
+          "const": false
+        }
+      ]
     },
     "targets": {
       "type": "object",
@@ -30,6 +40,184 @@
       "additionalProperties": {
         "type": "string",
         "minLength": 1
+      }
+    },
+    "skills": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "mirrors"],
+      "properties": {
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mirrors": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "metaSkill": {
+          "type": "boolean"
+        }
+      }
+    },
+    "mcp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["registry", "clients"],
+      "properties": {
+        "registry": {
+          "type": "string",
+          "minLength": 1
+        },
+        "clients": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "enum": ["claude", "codex"]
+          }
+        }
+      }
+    },
+    "codex": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "projectDocMaxBytes": {
+          "oneOf": [
+            {
+              "const": "auto"
+            },
+            {
+              "type": "integer",
+              "minimum": 1
+            }
+          ]
+        },
+        "defaultStdioCwd": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "headers": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kitNotice": {
+          "oneOf": [
+            {
+              "enum": ["full", "compact"]
+            },
+            {
+              "const": false
+            }
+          ]
+        },
+        "claudeNotes": {
+          "type": "boolean"
+        },
+        "scopedIntro": {
+          "type": "boolean"
+        },
+        "buildCommand": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "doctor": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "rules": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "requireGotchas": {
+              "type": "boolean"
+            },
+            "requireVerification": {
+              "type": "boolean"
+            },
+            "minLines": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": false
+                }
+              ]
+            },
+            "maxRootModuleLines": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": false
+                }
+              ]
+            },
+            "placeholders": {
+              "type": "boolean"
+            },
+            "brokenLinks": {
+              "type": "boolean"
+            },
+            "orphanedSources": {
+              "type": "boolean"
+            },
+            "skillBudgets": {
+              "type": "boolean"
+            }
+          }
+        },
+        "ignorePaths": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "maxSkillLines": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "budgetWarnPercent": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 100
+        }
+      }
+    },
+    "budgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "rootDocMaxBytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "scopedDocMaxBytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "scopedChainMaxBytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "skillFrontmatterMaxBytes": {
+          "type": "integer",
+          "minimum": 1
+        }
       }
     }
   }
