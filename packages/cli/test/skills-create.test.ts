@@ -61,9 +61,13 @@ describe("ai-context skills create", () => {
     expect(fs.existsSync(path.join(tmp, ".ai/skills/rich/scripts"))).toBe(true);
   });
 
-  it("errors when name is invalid", () => {
+  it("errors when name is invalid (including consecutive hyphens) without creating directories", () => {
     expect(() =>
       execSync(`node ${cliBin} skills create Bad_Name --description "x"`, { cwd: tmp, stdio: "pipe" })
     ).toThrow();
+    expect(() =>
+      execSync(`node ${cliBin} skills create bad--name --description "x"`, { cwd: tmp, stdio: "pipe" })
+    ).toThrow();
+    expect(fs.existsSync(path.join(tmp, ".ai/skills/bad--name"))).toBe(false);
   });
 });

@@ -48,12 +48,18 @@ importers:
 
   packages/core:
     dependencies:
+      '@timothycrooker/ai-context-config':
+        specifier: ^1.1.0
+        version: link:../config
       yaml:
         specifier: ^2.7.0
         version: 2.8.2
 
   packages/templates:
     dependencies:
+      '@timothycrooker/ai-context-config':
+        specifier: ^1.1.0
+        version: link:../config
       '@timothycrooker/ai-context-core':
         specifier: ^1.4.0
         version: link:../core

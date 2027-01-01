@@ -31,8 +31,8 @@ program
   .description("Initialize context scaffolding")
   .option("--template <name>", "template name (auto-detected if omitted)", "auto")
   .option("--force", "overwrite existing files", false)
-  .option("--upgrade", "add missing files only; do not overwrite existing", false)
-  .option("--refresh-meta-skill", "refresh the ai-context-kit meta-skill", false)
+  .option("--upgrade", "upgrade existing repo (migrate manifest, update schemas, add missing files)", false)
+  .option("--refresh-meta-skill", "refresh bundled ai-context-kit and ai-context-migrate skills", false)
   .action((opts: { template: string; force: boolean; upgrade: boolean; refreshMetaSkill: boolean }) => {
     try {
       const templateName = opts.template === "auto" ? detectTemplate(process.cwd()) : opts.template;
@@ -64,12 +64,14 @@ program
 program
   .command("build")
   .description("Generate context outputs")
+  .option("--manifest <path>", "path to manifest.json")
   .option("--check", "fail if outputs would change", false)
   .option("--dry-run", "calculate without writing files", false)
   .option("--remove-orphans", "remove generated files no longer managed", false)
-  .action((opts: { check: boolean; dryRun: boolean; removeOrphans: boolean }) => {
+  .action((opts: { manifest?: string; check: boolean; dryRun: boolean; removeOrphans: boolean }) => {
     try {
       const result = buildAll(process.cwd(), {
+        manifestPath: opts.manifest,
         check: Boolean(opts.check),
         dryRun: Boolean(opts.dryRun),
         removeOrphans: Boolean(opts.removeOrphans)
@@ -103,9 +105,13 @@ program
 program
   .command("verify")
   .description("Verify configuration, generated outputs, and budget checks")
+  .option("--manifest <path>", "path to manifest.json")
   .option("--strict-codex-config", "require .codex/config.toml with project_doc_max_bytes", false)
-  .action((opts: { strictCodexConfig: boolean }) => {
-    const result = verifyAll(process.cwd(), { strictCodexConfig: Boolean(opts.strictCodexConfig) });
+  .action((opts: { manifest?: string; strictCodexConfig: boolean }) => {
+    const result = verifyAll(process.cwd(), {
+      manifestPath: opts.manifest,
+      strictCodexConfig: Boolean(opts.strictCodexConfig)
+    });
 
     for (const warning of result.warnings) {
       console.warn(`warning: ${warning}`);
@@ -132,9 +138,10 @@ program
 program
   .command("diff")
   .description("Show pending generated file changes")
-  .action(() => {
+  .option("--manifest <path>", "path to manifest.json")
+  .action((opts: { manifest?: string }) => {
     try {
-      const report = diffGenerated(process.cwd());
+      const report = diffGenerated(process.cwd(), { manifestPath: opts.manifest });
       if (report.items.length === 0) {
         console.log("No generated changes");
         return;
@@ -152,8 +159,9 @@ program
 program
   .command("doctor")
   .description("Diagnose common configuration issues")
-  .action(() => {
-    const result = doctor(process.cwd());
+  .option("--manifest <path>", "path to manifest.json")
+  .action((opts: { manifest?: string }) => {
+    const result = doctor(process.cwd(), opts.manifest);
     if (result.issues.length === 0) {
       console.log("No issues detected");
       for (const suggestion of result.suggestions) {
@@ -174,8 +182,9 @@ program
 program
   .command("lint-config")
   .description("Validate manifest, scope wiring, and modules")
-  .action(() => {
-    const result = lintConfig(process.cwd());
+  .option("--manifest <path>", "path to manifest.json")
+  .action((opts: { manifest?: string }) => {
+    const result = lintConfig(process.cwd(), opts.manifest);
     if (!result.ok) {
       for (const error of result.errors) {
         console.error(`error: ${error}`);
