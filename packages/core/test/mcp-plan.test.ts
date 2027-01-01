@@ -35,7 +35,12 @@ describe("planMcpOutputs", () => {
     expect(JSON.parse(claude.content).mcpServers.posthog).toBeTruthy();
     expect(JSON.parse(claude.content).mcpServers.ahrefs).toBeUndefined();
     expect(claude.source).toBe("mcp:claude");
-    expect(outputs.find((o) => o.path === ".codex/config.toml")).toBeTruthy();
+    const codex = outputs.find((o) => o.path === ".codex/config.toml")!;
+    expect(codex.content).toContain('project_root_markers = [".git"]');
+    expect(codex.content).toContain("child_agents_md = true");
+    expect(codex.content).toContain("# BEGIN ai-context:mcp");
+    expect(codex.content).toContain("[mcp_servers.posthog]");
+    expect(codex.content).toContain("# END ai-context:mcp");
   });
 
   it("only includes servers that target the client", () => {
@@ -48,11 +53,15 @@ describe("planMcpOutputs", () => {
     const outputs = planMcpOutputs(tmp, reg, ["claude", "codex"]);
     const codex = outputs.find((o) => o.path === ".codex/config.toml")!;
     expect(codex.content).not.toContain("claudeonly");
+    expect(codex.content).not.toContain("# BEGIN ai-context:mcp");
   });
 
-  it("redirects codex output when a foreign .codex/config.toml already exists", () => {
+  it("merges fenced MCP block into an existing hand-written .codex/config.toml without emitting .codex/mcp.toml", () => {
     fs.mkdirSync(path.join(tmp, ".codex"), { recursive: true });
-    fs.writeFileSync(path.join(tmp, ".codex/config.toml"), "project_doc_max_bytes = 20000\n");
+    fs.writeFileSync(
+      path.join(tmp, ".codex/config.toml"),
+      "# My custom comment\nproject_doc_max_bytes = 20000\n\n[features]\nchild_agents_md = true\n",
+    );
     const reg: McpRegistry = {
       version: 1,
       servers: [
@@ -60,13 +69,21 @@ describe("planMcpOutputs", () => {
       ],
     };
     const outputs = planMcpOutputs(tmp, reg, ["codex"]);
-    expect(outputs.find((o) => o.path === ".codex/mcp.toml")).toBeTruthy();
-    expect(outputs.find((o) => o.path === ".codex/config.toml")).toBeUndefined();
+    expect(outputs.find((o) => o.path === ".codex/mcp.toml")).toBeUndefined();
+    const codex = outputs.find((o) => o.path === ".codex/config.toml")!;
+    expect(codex.content).toContain("# My custom comment");
+    expect(codex.content).toContain("project_doc_max_bytes = 20000");
+    expect(codex.content).toContain("# BEGIN ai-context:mcp");
+    expect(codex.content).toContain("[mcp_servers.grafana]");
+    expect(codex.content).toContain("# END ai-context:mcp");
   });
 
-  it("writes to .codex/config.toml when the existing file is already kit-managed", () => {
+  it("upgrades a legacy standalone kit-managed .codex/config.toml to a fenced block", () => {
     fs.mkdirSync(path.join(tmp, ".codex"), { recursive: true });
-    fs.writeFileSync(path.join(tmp, ".codex/config.toml"), "# ai-context: do not edit; generated from .ai/mcp.json\n");
+    fs.writeFileSync(
+      path.join(tmp, ".codex/config.toml"),
+      "# ai-context: do not edit; generated from .ai/mcp.json\n\n[mcp_servers.old]\ncommand = \"old\"\n",
+    );
     const reg: McpRegistry = {
       version: 1,
       servers: [
@@ -74,7 +91,25 @@ describe("planMcpOutputs", () => {
       ],
     };
     const outputs = planMcpOutputs(tmp, reg, ["codex"]);
-    expect(outputs.find((o) => o.path === ".codex/config.toml")).toBeTruthy();
+    const codex = outputs.find((o) => o.path === ".codex/config.toml")!;
+    expect(codex.content).toContain("# BEGIN ai-context:mcp");
+    expect(codex.content).toContain("[mcp_servers.grafana]");
+    expect(codex.content).not.toContain("[mcp_servers.old]");
+  });
+
+  it("throws AICTX_MCP_CONFIG_CONFLICT when a manual [mcp_servers.<name>] collides outside the fence", () => {
+    fs.mkdirSync(path.join(tmp, ".codex"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmp, ".codex/config.toml"),
+      '[mcp_servers.grafana]\ncommand = "manual"\n',
+    );
+    const reg: McpRegistry = {
+      version: 1,
+      servers: [
+        { name: "grafana", transport: { type: "stdio", command: "uvx" }, scope: "project", targets: ["codex"] },
+      ],
+    };
+    expect(() => planMcpOutputs(tmp, reg, ["codex"])).toThrow(/collides with managed server/);
   });
 });
 

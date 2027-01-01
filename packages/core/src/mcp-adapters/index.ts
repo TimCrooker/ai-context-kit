@@ -7,12 +7,17 @@ import { codexAdapter } from "./codex.js";
 export const MANAGED_JSON_KEY = "_generated";
 export const MANAGED_MARKER = "ai-context: do not edit; generated from .ai/mcp.json";
 
+export interface McpRenderOptions {
+  /** Repo-root-relative default cwd for Codex stdio MCP servers when transport.cwd is omitted. */
+  defaultStdioCwd?: string;
+}
+
 export interface McpAdapter {
   clientId: McpClientId;
   /** Repo-relative path for the project-scope config this client reads. */
   projectOutputPath(): string;
-  /** Render the given project-scope servers into the full file content. */
-  render(servers: McpServer[]): string;
+  /** Render the given project-scope servers into the full file content (or fenced block). */
+  render(servers: McpServer[], options?: McpRenderOptions): string;
 }
 
 const REGISTRY: Record<McpClientId, McpAdapter> = {
