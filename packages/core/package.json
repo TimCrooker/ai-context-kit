@@ -1,6 +1,6 @@
 {
   "name": "@timothycrooker/ai-context-core",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "Core engine for generating Codex and Claude context files",
   "license": "MIT",
   "type": "module",
@@ -24,7 +24,7 @@
     "test": "vitest run --coverage"
   },
   "dependencies": {
-    "@timothycrooker/ai-context-config": "^1.1.0",
+    "@timothycrooker/ai-context-config": "^1.2.0",
     "yaml": "^2.7.0"
   },
   "repository": {

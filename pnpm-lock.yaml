@@ -35,10 +35,10 @@ importers:
   packages/cli:
     dependencies:
       '@timothycrooker/ai-context-core':
-        specifier: ^1.4.0
+        specifier: ^1.5.0
         version: link:../core
       '@timothycrooker/ai-context-templates':
-        specifier: ^1.1.3
+        specifier: ^1.2.0
         version: link:../templates
       commander:
         specifier: ^12.1.0
@@ -49,7 +49,7 @@ importers:
   packages/core:
     dependencies:
       '@timothycrooker/ai-context-config':
-        specifier: ^1.1.0
+        specifier: ^1.2.0
         version: link:../config
       yaml:
         specifier: ^2.7.0
@@ -58,10 +58,10 @@ importers:
   packages/templates:
     dependencies:
       '@timothycrooker/ai-context-config':
-        specifier: ^1.1.0
+        specifier: ^1.2.0
         version: link:../config
       '@timothycrooker/ai-context-core':
-        specifier: ^1.4.0
+        specifier: ^1.5.0
         version: link:../core
 
 packages:
