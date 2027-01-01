@@ -1,6 +1,6 @@
 ---
 id: overview
-targets: [root, api, web]
+targets: [root]
 order: 10
 ---
 

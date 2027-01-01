@@ -11,11 +11,11 @@ Edit scope definitions and re-run the build instead of editing this file directl
 ## Shared Canonical Context (Inlined)
 
 <!-- Source: .ai/context/modules/*.md -->
-# Example Agent Context
+### Example Agent Context
 
 This canonical context is generated from modular files.
 
-## Product Context
+#### Product Context
 
 This fixture models a multi-app commerce workflow.
 
