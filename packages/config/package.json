@@ -13,7 +13,8 @@
     },
     "./tsconfig/base": "./tsconfig/base.json",
     "./schemas/manifest": "./schemas/manifest.schema.json",
-    "./schemas/scopes": "./schemas/scopes.schema.json"
+    "./schemas/scopes": "./schemas/scopes.schema.json",
+    "./schemas/mcp": "./schemas/mcp.schema.json"
   },
   "files": [
     "dist",

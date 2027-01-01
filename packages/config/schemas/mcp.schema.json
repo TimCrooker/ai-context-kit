@@ -1,0 +1,163 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ai-context MCP registry",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "servers"],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "const": 1
+    },
+    "servers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "transport", "scope", "targets"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9](?:-?[a-z0-9]+)*$"
+          },
+          "transport": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["type", "url"],
+                "properties": {
+                  "type": {
+                    "enum": ["http", "sse"]
+                  },
+                  "url": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "headers": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  },
+                  "envHeaders": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                    }
+                  },
+                  "bearerTokenEnvVar": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["type", "command"],
+                "properties": {
+                  "type": {
+                    "const": "stdio"
+                  },
+                  "command": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "args": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "cwd": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            ]
+          },
+          "scope": {
+            "enum": ["project", "user"]
+          },
+          "targets": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "enum": ["claude", "codex"]
+            }
+          },
+          "auth": {
+            "enum": ["oauth", "env", "none"]
+          },
+          "env": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "envVars": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+            }
+          },
+          "skill": {
+            "type": "string",
+            "minLength": 1
+          },
+          "context": {
+            "type": "boolean"
+          },
+          "setup": {
+            "type": "string",
+            "minLength": 1
+          },
+          "codex": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "approvalMode": {
+                "type": "string",
+                "minLength": 1
+              },
+              "enabledTools": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "disabledTools": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "startupTimeoutSec": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "toolTimeoutSec": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "required": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -61,6 +61,12 @@ describe("applyPlan", () => {
     for (const e of updatedPlan.entries) {
       expect(e.applied_at).not.toBeNull();
     }
+
+    // Verify .ai/migration-plan.json was NEVER accidentally committed via git add -A
+    const committedFiles = execSync("git ls-files .ai/migration-plan.json", { cwd: tmp })
+      .toString()
+      .trim();
+    expect(committedFiles).toBe("");
   });
 
   it("skips entries that already have applied_at set", () => {

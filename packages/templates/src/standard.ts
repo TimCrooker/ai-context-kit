@@ -1,121 +1,25 @@
-import type { Template } from "@timothycrooker/ai-context-core"
+import {
+	MANIFEST_SCHEMA_JSON,
+	MCP_SCHEMA_JSON,
+	SCOPES_SCHEMA_JSON,
+} from "@timothycrooker/ai-context-config";
+import type { Template } from "@timothycrooker/ai-context-core";
 import { bundleMetaSkill } from "./skills-bundler.js";
-
-const MANIFEST_SCHEMA = JSON.stringify(
-	{
-		$schema: "https://json-schema.org/draft/2020-12/schema",
-		title: "ai-context manifest",
-		type: "object",
-		additionalProperties: false,
-		required: ["version", "modulesDir", "scopesFile", "targets"],
-		properties: {
-			$schema: { type: "string" },
-			version: { const: 1 },
-			modulesDir: { type: "string", minLength: 1 },
-			scopesFile: { type: "string", minLength: 1 },
-			claudeOutput: { type: "string", minLength: 1 },
-			targets: {
-				type: "object",
-				minProperties: 1,
-				required: ["root"],
-				additionalProperties: {
-					type: "string",
-					minLength: 1,
-				},
-			},
-			skills: {
-				type: "object",
-				additionalProperties: false,
-				required: ["source", "mirrors"],
-				properties: {
-					source: { type: "string", minLength: 1 },
-					mirrors: {
-						type: "array",
-						minItems: 1,
-						items: { type: "string", minLength: 1 },
-					},
-					metaSkill: { type: "boolean" },
-				},
-			},
-		},
-	},
-	null,
-	2,
-);
-
-const SCOPES_SCHEMA = JSON.stringify(
-	{
-		$schema: "https://json-schema.org/draft/2020-12/schema",
-		title: "ai-context scopes",
-		type: "object",
-		additionalProperties: false,
-		required: ["version", "scopes"],
-		properties: {
-			$schema: { type: "string" },
-			version: { const: 1 },
-			claudeRulesDir: { type: "string", minLength: 1 },
-			scopes: {
-				type: "array",
-				minItems: 1,
-				items: {
-					type: "object",
-					additionalProperties: false,
-					required: ["id"],
-					properties: {
-						id: { type: "string", minLength: 1 },
-						codexTarget: { type: "string", minLength: 1 },
-						includes: {
-							type: "array",
-							minItems: 1,
-							items: { type: "string", minLength: 1 },
-						},
-						codexIncludes: {
-							type: "array",
-							minItems: 1,
-							items: { type: "string", minLength: 1 },
-						},
-						claudeIncludes: {
-							type: "array",
-							minItems: 1,
-							items: { type: "string", minLength: 1 },
-						},
-						codexAgents: {
-							type: "array",
-							minItems: 1,
-							items: { type: "string", minLength: 1 },
-						},
-						claudeMemories: {
-							type: "array",
-							minItems: 1,
-							items: { type: "string", minLength: 1 },
-						},
-						claudeRuleFile: { type: "string", minLength: 1 },
-						claudePaths: {
-							type: "array",
-							minItems: 1,
-							items: { type: "string", minLength: 1 },
-						},
-						parity: { type: "boolean" },
-						reason: { type: "string", minLength: 1 },
-					},
-				},
-			},
-		},
-	},
-	null,
-	2,
-);
 
 export const STANDARD_TEMPLATE: Template = {
 	name: "standard",
 	files: [
 		{
 			path: ".ai/context/schemas/manifest.schema.json",
-			content: MANIFEST_SCHEMA,
+			content: MANIFEST_SCHEMA_JSON.trimEnd(),
 		},
 		{
 			path: ".ai/context/schemas/scopes.schema.json",
-			content: SCOPES_SCHEMA,
+			content: SCOPES_SCHEMA_JSON.trimEnd(),
+		},
+		{
+			path: ".ai/context/schemas/mcp.schema.json",
+			content: MCP_SCHEMA_JSON.trimEnd(),
 		},
 		{
 			path: ".ai/context/manifest.json",
@@ -178,7 +82,7 @@ export const STANDARD_TEMPLATE: Template = {
 				"",
 				"Describe your project, its purpose, and high-level architecture here.",
 				"Keep this module lean — push domain-specific rules into `.ai/rules/` files.",
-				"See the [content guide](docs/content-guide.md) for writing effective context.",
+				"See the [content guide](.ai/skills/ai-context-kit/references/content-guide.md) for writing effective context.",
 			].join("\n"),
 		},
 		{

@@ -1,15 +1,34 @@
 import process from "node:process";
 import path from "node:path";
-import fs from "node:fs";
 import {
   discoverSkills,
   formatContextError,
+  inspectSkillMirror,
   loadManifest,
   planSkillMirrors,
 } from "@timothycrooker/ai-context-core";
 
 interface ListOptions {
   json?: boolean;
+}
+
+type CliMirrorState = "symlink" | "copy" | "missing" | "conflict";
+
+function mapInspectionState(
+  status: ReturnType<typeof inspectSkillMirror>["status"],
+): CliMirrorState {
+  switch (status) {
+    case "ok-symlink":
+    case "wrong-target":
+      return "symlink";
+    case "ok-copy":
+    case "stale-copy":
+      return "copy";
+    case "missing":
+      return "missing";
+    case "conflict":
+      return "conflict";
+  }
 }
 
 export function runSkillsList(opts: ListOptions): void {
@@ -31,21 +50,11 @@ export function runSkillsList(opts: ListOptions): void {
     const skillRows = skills.map((s) => {
       const skillPlans = plans.filter((p) => p.source === s.dir);
       const mirrorStatus = skillPlans.map((p) => {
-        const rel = path.relative(cwd, p.mirror);
-        if (!fs.existsSync(p.mirror))
-          return { path: rel, state: "missing" as const };
-        try {
-          const stat = fs.lstatSync(p.mirror);
-          return {
-            path: rel,
-            state: stat.isSymbolicLink()
-              ? ("symlink" as const)
-              : ("copy" as const),
-          };
-        } catch {
-          // Could not read the entry; surface as conflict so docs match impl.
-          return { path: rel, state: "conflict" as const };
-        }
+        const inspected = inspectSkillMirror(cwd, p);
+        return {
+          path: inspected.relPath,
+          state: mapInspectionState(inspected.status),
+        };
       });
       return {
         name: s.name,
@@ -53,7 +62,7 @@ export function runSkillsList(opts: ListOptions): void {
         scope: s.frontmatter.scope ?? [],
         agents: s.frontmatter.agents ?? null,
         excludeAgents: s.frontmatter.excludeAgents ?? null,
-        source: path.relative(cwd, s.dir),
+        source: path.relative(cwd, s.dir).split(path.sep).join("/"),
         mirrors: mirrorStatus,
       };
     });

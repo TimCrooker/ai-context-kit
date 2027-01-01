@@ -2,13 +2,13 @@
 
 File: `.ai/context/manifest.json`
 
-The manifest is the top-level configuration for ai-context-kit. It tells the kit where to find modules and scopes, where to write outputs, and whether skills are enabled.
+The manifest is the top-level configuration for ai-context-kit. It tells the kit where to find modules and scopes, where to write outputs, and how to configure skills, MCP, Codex, generated headers, doctor rules, and byte budgets.
 
 ## Fields
 
 ### `$schema` (optional, string)
 
-JSON Schema reference for editor validation. The kit ships a schema at `.ai/context/schemas/manifest.schema.json`.
+JSON Schema reference for editor validation. The kit ships canonical schemas from `@timothycrooker/ai-context-config` into `.ai/context/schemas/`.
 
 ```json
 "$schema": "./schemas/manifest.schema.json"
@@ -22,17 +22,9 @@ Schema version. Currently only `1` is valid.
 
 Path (relative to repo root) where module source files live.
 
-```json
-"modulesDir": ".ai/context/modules"
-```
-
 ### `scopesFile` (required, string)
 
 Path (relative to repo root) to `scopes.json`.
-
-```json
-"scopesFile": ".ai/context/scopes.json"
-```
 
 ### `targets` (required, object)
 
@@ -48,15 +40,9 @@ Map of target ID → output path (relative to repo root). **Must include a `root
 
 The `root` target is the global AGENTS.md that every agent sees, and it is the only target modules compose into. Scoped targets are written from their scope's includes in `scopes.json` — every non-root target must be produced by some scope, or the build fails.
 
-### `claudeOutput` (optional, string)
+### `claudeOutput` (optional, string | `null` | `false`, default `"CLAUDE.md"`)
 
-When set, the kit also generates a `CLAUDE.md` at this path (relative to repo root). The CLAUDE.md includes the same module content as AGENTS.md plus Claude-specific rule file wiring.
-
-```json
-"claudeOutput": "CLAUDE.md"
-```
-
-Omitting this field disables CLAUDE.md generation entirely.
+Path (relative to repo root) for the generated root `CLAUDE.md`. When omitted, defaults to `"CLAUDE.md"`. Set explicitly to `null` or `false` to disable root `CLAUDE.md` generation.
 
 ### `skills` (optional, object)
 
@@ -70,67 +56,91 @@ Enables the skills subsystem. When present, the kit discovers skills in `source`
 }
 ```
 
-#### `skills.source` (required when skills is set, string)
+- `skills.source` (required, string): directory containing `<name>/SKILL.md` subdirectories.
+- `skills.mirrors` (required, non-empty string[]): mirror directories relative to each emission root.
+- `skills.metaSkill` (optional, boolean, default `true`): when `false`, omits the kit-awareness stanza from generated root docs and skips seeding bundled meta-skills during `init --upgrade`.
 
-Directory (relative to repo root) where skill source directories live. Each subdirectory must contain a `SKILL.md`.
+### `mcp` (optional, object)
 
-#### `skills.mirrors` (required when skills is set, string[])
-
-Array of directory paths (relative to the emission root) where mirrors are created. Standard values:
-
-| Path | Consumer |
-|---|---|
-| `.agents/skills` | Codex, Gemini, Cursor, Goose, and other AGENTS.md-aware agents |
-| `.claude/skills` | Claude Code |
-
-For scoped skills, mirrors land relative to the scope's package directory (e.g., `apps/api/.claude/skills/<name>`).
-
-#### `skills.metaSkill` (optional, boolean, default `true`)
-
-When `true`, `ai-context init` installs the kit's built-in `ai-context-kit` meta-skill into `.ai/skills/ai-context-kit/`. Use `ai-context init --refresh-meta-skill` to update it later.
-
-## Complete working example
-
-Monorepo with API and web scopes, skills enabled:
+Enables MCP server config generation from a single registry file.
 
 ```json
-{
-  "$schema": "./.ai/context/schemas/manifest.schema.json",
-  "version": 1,
-  "modulesDir": ".ai/context/modules",
-  "scopesFile": ".ai/context/scopes.json",
-  "claudeOutput": "CLAUDE.md",
-  "targets": {
-    "root": "AGENTS.md",
-    "api":  "apps/api/AGENTS.md",
-    "web":  "apps/web/AGENTS.md"
-  },
-  "skills": {
-    "source": ".ai/skills",
-    "mirrors": [
-      ".agents/skills",
-      ".claude/skills"
-    ],
-    "metaSkill": true
-  }
+"mcp": {
+  "registry": ".ai/mcp.json",
+  "clients": ["claude", "codex"]
 }
 ```
 
-## Minimal single-app example
+- `mcp.registry` (required, string): path to `.ai/mcp.json`. Must exist when `mcp` is configured (`AICTX_MCP_REGISTRY_MISSING` if absent).
+- `mcp.clients` (required, non-empty `("claude" | "codex")[]`): active client adapters.
+
+### `codex` (optional, object)
+
+Controls `.codex/config.toml` automation.
 
 ```json
-{
-  "$schema": "./.ai/context/schemas/manifest.schema.json",
-  "version": 1,
-  "modulesDir": ".ai/context/modules",
-  "scopesFile": ".ai/context/scopes.json",
-  "claudeOutput": "CLAUDE.md",
-  "targets": {
-    "root": "AGENTS.md"
-  }
+"codex": {
+  "projectDocMaxBytes": "auto",
+  "defaultStdioCwd": "."
+}
+```
+
+- `codex.projectDocMaxBytes` (optional, `"auto"` | positive integer): `"auto"` computes the exact max UTF-8 byte chain across all `AGENTS(.override).md` hierarchies and syncs top-level `project_doc_max_bytes` in `.codex/config.toml` during `build` (verified by `verify`).
+- `codex.defaultStdioCwd` (optional, string): default repo-root-relative working directory for Codex `stdio` MCP servers when `transport.cwd` is omitted (emitted relative to `.codex/`, e.g. `"."` → `".."`).
+
+### `headers` (optional, object)
+
+Customizes generated markdown headers and boilerplate.
+
+```json
+"headers": {
+  "kitNotice": "compact",
+  "claudeNotes": false,
+  "scopedIntro": false,
+  "buildCommand": "pnpm context:build"
+}
+```
+
+- `headers.kitNotice`: `"full"` (default when skills + metaSkill enabled), `"compact"` (1 concise line), or `false` (omitted).
+- `headers.claudeNotes`: include `## Claude-Specific Notes` in root `CLAUDE.md` (default `true`).
+- `headers.scopedIntro`: include `# Scoped Agent Context (Generated)` / `# Scoped Claude Instructions` prose intro in scoped files (default `true`).
+- `headers.buildCommand`: command string rendered in headers and notices (default `"ai-context build"`).
+
+### `doctor` (optional, object)
+
+Configures `ai-context doctor` content-lint rules and thresholds.
+
+```json
+"doctor": {
+  "rules": {
+    "requireGotchas": true,
+    "requireVerification": true,
+    "minLines": 5,
+    "maxRootModuleLines": 80,
+    "placeholders": true,
+    "brokenLinks": true,
+    "orphanedSources": true,
+    "skillBudgets": true
+  },
+  "ignorePaths": [".ai/rules/generated/**"],
+  "maxSkillLines": 500,
+  "budgetWarnPercent": 80
+}
+```
+
+### `budgets` (optional, object)
+
+Optional strict UTF-8 byte limits enforced in `ai-context verify` and tracked in `ai-context doctor`.
+
+```json
+"budgets": {
+  "rootDocMaxBytes": 16384,
+  "scopedDocMaxBytes": 24576,
+  "scopedChainMaxBytes": 65536,
+  "skillFrontmatterMaxBytes": 32768
 }
 ```
 
 ## Validation
 
-Run `ai-context lint-config` to validate manifest structure, scope wiring, and module frontmatter. The kit uses a strict JSON Schema (`additionalProperties: false`) — unknown fields are rejected.
+Run `ai-context lint-config` to validate manifest structure, scope wiring, module frontmatter, skill scopes/agents, and MCP registry + skill links. The JSON Schema uses `additionalProperties: false` — unknown fields are flagged by editors.

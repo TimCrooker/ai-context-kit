@@ -2,6 +2,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import {
+	MANIFEST_SCHEMA_JSON,
+	MCP_SCHEMA_JSON,
+	SCOPES_SCHEMA_JSON,
+} from "@timothycrooker/ai-context-config";
 import { detectTemplate, getTemplate, listTemplates } from "../src/index.js";
 
 describe("listTemplates", () => {
@@ -43,6 +48,50 @@ describe("detectTemplate", () => {
 			"utf8",
 		);
 		expect(detectTemplate(tmpDir)).toBe("monorepo");
+	});
+
+	it("returns monorepo when pnpm-workspace.yaml, nx.json, lerna.json, or package.json#workspaces exist", () => {
+		for (const marker of ["pnpm-workspace.yaml", "nx.json", "lerna.json"]) {
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-ctx-detect-"));
+			fs.writeFileSync(path.join(dir, marker), "packages:\n  - apps/*\n", "utf8");
+			expect(detectTemplate(dir)).toBe("monorepo");
+		}
+
+		const wsArrayDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-ctx-detect-"));
+		fs.writeFileSync(
+			path.join(wsArrayDir, "package.json"),
+			JSON.stringify({ workspaces: ["packages/*"] }),
+			"utf8",
+		);
+		expect(detectTemplate(wsArrayDir)).toBe("monorepo");
+
+		const wsObjDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-ctx-detect-"));
+		fs.writeFileSync(
+			path.join(wsObjDir, "package.json"),
+			JSON.stringify({ workspaces: { packages: ["apps/*"] } }),
+			"utf8",
+		);
+		expect(detectTemplate(wsObjDir)).toBe("monorepo");
+	});
+});
+
+describe("single-source schemas", () => {
+	it("standard and monorepo templates embed canonical schemas from @timothycrooker/ai-context-config", () => {
+		for (const name of ["standard", "monorepo"]) {
+			const template = getTemplate(name);
+			const manifestSchema = template.files.find(
+				(f) => f.path === ".ai/context/schemas/manifest.schema.json",
+			);
+			const scopesSchema = template.files.find(
+				(f) => f.path === ".ai/context/schemas/scopes.schema.json",
+			);
+			const mcpSchema = template.files.find(
+				(f) => f.path === ".ai/context/schemas/mcp.schema.json",
+			);
+			expect(manifestSchema?.content).toBe(MANIFEST_SCHEMA_JSON.trimEnd());
+			expect(scopesSchema?.content).toBe(SCOPES_SCHEMA_JSON.trimEnd());
+			expect(mcpSchema?.content).toBe(MCP_SCHEMA_JSON.trimEnd());
+		}
 	});
 });
 

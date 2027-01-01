@@ -1,7 +1,14 @@
 import process from "node:process";
 import path from "node:path";
 import fs from "node:fs";
-import { buildAll, formatContextError } from "@timothycrooker/ai-context-core";
+import {
+  buildAll,
+  formatContextError,
+  isValidSkillName,
+  loadManifest,
+  MAX_SKILL_NAME_LENGTH,
+  mirrorAgentId,
+} from "@timothycrooker/ai-context-core";
 
 interface CreateOptions {
   description: string;
@@ -11,31 +18,44 @@ interface CreateOptions {
   withScripts: boolean;
 }
 
-const SKILL_NAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
-
 export function runSkillsCreate(name: string, opts: CreateOptions): void {
   try {
-    if (!SKILL_NAME_PATTERN.test(name) || name.length > 64) {
+    if (!isValidSkillName(name)) {
       console.error(
-        `error: invalid skill name '${name}'. Use lowercase letters, digits, and hyphens only (max 64 chars, no leading/trailing/consecutive hyphens).`,
+        `error: invalid skill name '${name}'. Use lowercase letters, digits, and single hyphens only (max ${MAX_SKILL_NAME_LENGTH} chars, no leading/trailing/consecutive hyphens).`,
       );
       process.exit(1);
     }
 
     const cwd = process.cwd();
-    const manifestPath = path.join(cwd, ".ai/context/manifest.json");
-    if (!fs.existsSync(manifestPath)) {
-      console.error(
-        "error: .ai/context/manifest.json not found. Run `ai-context init` first.",
-      );
-      process.exit(1);
-    }
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    const manifest = loadManifest(cwd);
     if (!manifest.skills) {
       console.error(
         "error: manifest.skills is not configured. Run `ai-context init --upgrade` to enable the skills subsystem.",
       );
       process.exit(1);
+    }
+
+    // Validate --scope and --agents BEFORE creating any directory on disk
+    const targetIds = Object.keys(manifest.targets);
+    for (const scopeId of opts.scope) {
+      if (scopeId === "*") continue;
+      if (scopeId === "root" || !targetIds.includes(scopeId)) {
+        console.error(
+          `error: unknown scope '${scopeId}' (valid targets: ${targetIds.filter((t) => t !== "root").join(", ") || "none — omit --scope for root"})`,
+        );
+        process.exit(1);
+      }
+    }
+
+    const knownAgents = manifest.skills.mirrors.map((m) => mirrorAgentId(m));
+    for (const agentId of opts.agents) {
+      if (!knownAgents.includes(agentId)) {
+        console.error(
+          `error: unknown agent '${agentId}' (known agents from manifest mirrors: ${knownAgents.join(", ")})`,
+        );
+        process.exit(1);
+      }
     }
 
     const sourceDir = path.join(cwd, manifest.skills.source, name);

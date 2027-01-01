@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
@@ -22,9 +23,21 @@ import type {
 } from "./types.js";
 
 // Lowercase alphanumerics + single hyphens; no leading/trailing hyphen, no consecutive hyphens.
-const SKILL_NAME_PATTERN = /^[a-z0-9](?:-?[a-z0-9]+)*$/;
-const MAX_NAME_LENGTH = 64;
+export const SKILL_NAME_PATTERN = /^[a-z0-9](?:-?[a-z0-9]+)*$/;
+export const MAX_SKILL_NAME_LENGTH = 64;
 const MAX_DESCRIPTION_LENGTH = 1024;
+
+export const COPY_MIRROR_MARKER_FILE = ".ai-context-mirror.json";
+
+export interface CopyMirrorMarker {
+  generatedBy: "ai-context-kit";
+  source: string;
+  digest: string;
+}
+
+export function isValidSkillName(name: string): boolean {
+  return name.length > 0 && name.length <= MAX_SKILL_NAME_LENGTH && SKILL_NAME_PATTERN.test(name);
+}
 
 export function parseSkillFrontmatter(
   raw: string,
@@ -40,10 +53,10 @@ export function parseSkillFrontmatter(
       `Skill name is required in ${sourcePath}`,
     );
   }
-  if (name.length > MAX_NAME_LENGTH) {
+  if (name.length > MAX_SKILL_NAME_LENGTH) {
     throw new ContextError(
       "AICTX_SKILL_NAME_INVALID",
-      `Skill name '${name}' exceeds ${MAX_NAME_LENGTH} chars (${sourcePath})`,
+      `Skill name '${name}' exceeds ${MAX_SKILL_NAME_LENGTH} chars (${sourcePath})`,
     );
   }
   if (!SKILL_NAME_PATTERN.test(name)) {
@@ -196,19 +209,183 @@ export function computeSymlinkTarget(
   return toPosix(relative);
 }
 
+export function computeDirDigest(dir: string): string {
+  const hash = crypto.createHash("sha256");
+  const relFiles: string[] = [];
+
+  function walk(current: string, relPrefix: string): void {
+    const entries = fs
+      .readdirSync(current, { withFileTypes: true })
+      .sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      if (relPath === COPY_MIRROR_MARKER_FILE) continue;
+      const abs = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        walk(abs, relPath);
+      } else if (entry.isFile()) {
+        relFiles.push(relPath);
+      }
+    }
+  }
+
+  walk(dir, "");
+  relFiles.sort((a, b) => a.localeCompare(b));
+  for (const relPath of relFiles) {
+    hash.update(relPath);
+    hash.update("\0");
+    hash.update(fs.readFileSync(path.join(dir, relPath)));
+    hash.update("\0");
+  }
+  return hash.digest("hex");
+}
+
+export function readCopyMirrorMarker(mirrorPath: string): CopyMirrorMarker | null {
+  if (isSymlink(mirrorPath)) return null;
+  const markerPath = path.join(mirrorPath, COPY_MIRROR_MARKER_FILE);
+  if (!fs.existsSync(markerPath)) return null;
+  try {
+    const parsed = JSON.parse(readUtf8(markerPath)) as Partial<CopyMirrorMarker>;
+    if (
+      parsed.generatedBy === "ai-context-kit" &&
+      typeof parsed.source === "string" &&
+      typeof parsed.digest === "string"
+    ) {
+      return parsed as CopyMirrorMarker;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function expectedCopyMarkerSource(
+  sourceDir: string,
+  mirrorPath: string,
+  repoRoot?: string,
+): string {
+  return toPosix(
+    repoRoot
+      ? path.relative(repoRoot, sourceDir)
+      : path.relative(path.dirname(mirrorPath), sourceDir),
+  );
+}
+
+export function isCopyMirrorCurrent(
+  sourceDir: string,
+  mirrorPath: string,
+  repoRoot?: string,
+): boolean {
+  const marker = readCopyMirrorMarker(mirrorPath);
+  if (!marker) return false;
+  const expectedSource = expectedCopyMarkerSource(sourceDir, mirrorPath, repoRoot);
+  if (marker.source !== expectedSource) return false;
+  const sourceDigest = computeDirDigest(sourceDir);
+  if (marker.digest !== sourceDigest) return false;
+  return computeDirDigest(mirrorPath) === sourceDigest;
+}
+
+function symlinkMatchesSource(
+  mirrorPath: string,
+  sourceDir: string,
+  actualTarget: string | null,
+): boolean {
+  if (actualTarget === null) return false;
+  const expectedTarget = computeSymlinkTarget(mirrorPath, sourceDir);
+  if (actualTarget === expectedTarget) return true;
+  if (process.platform === "win32") {
+    return (
+      path.resolve(path.dirname(mirrorPath), actualTarget) ===
+      path.resolve(sourceDir)
+    );
+  }
+  return false;
+}
+
+function createRawSymlink(
+  sourceDir: string,
+  linkPath: string,
+  expectedTarget: string,
+): void {
+  if (process.platform === "win32") {
+    fs.mkdirSync(path.dirname(linkPath), { recursive: true });
+    try {
+      fs.symlinkSync(expectedTarget, linkPath, "dir");
+    } catch {
+      fs.symlinkSync(path.resolve(sourceDir), linkPath, "junction");
+    }
+    return;
+  }
+
+  createSymlink(expectedTarget, linkPath);
+}
+
+/**
+ * Create or update a symlink mirror. Returns `true` when the mirror was created or
+ * updated, and `false` when an up-to-date symlink already existed.
+ */
 export function createMirrorSymlink(
   sourceDir: string,
   mirrorPath: string,
-): void {
+): boolean {
   const expectedTarget = computeSymlinkTarget(mirrorPath, sourceDir);
 
   if (fs.existsSync(mirrorPath) || isSymlink(mirrorPath)) {
     if (isSymlink(mirrorPath)) {
       const current = readSymlink(mirrorPath);
-      if (current === expectedTarget) {
-        return; // idempotent
+      if (symlinkMatchesSource(mirrorPath, sourceDir, current)) {
+        return false; // idempotent
       }
       removeSymlink(mirrorPath);
+    } else if (readCopyMirrorMarker(mirrorPath) !== null) {
+      // Upgrading a kit-managed copy-fallback mirror back to a symlink:
+      // verify symlink creation via a temp sibling BEFORE removing/swapping the
+      // existing copy mirror so OS EPERM/EACCES leaves the copy mirror intact
+      // for idempotent copy-fallback.
+      const parentDir = path.dirname(mirrorPath);
+      const baseName = path.basename(mirrorPath);
+      const nonce = `${process.pid}-${crypto.randomBytes(6).toString("hex")}`;
+      const tempLink = path.join(parentDir, `.${baseName}.aictx-link-${nonce}`);
+      const backupDir = path.join(parentDir, `.${baseName}.aictx-bak-${nonce}`);
+
+      try {
+        createRawSymlink(sourceDir, tempLink, expectedTarget);
+      } catch (err) {
+        if (isSymlink(tempLink)) {
+          try {
+            removeSymlink(tempLink);
+          } catch {
+            // ignore cleanup error
+          }
+        }
+        throw err;
+      }
+
+      let movedToBackup = false;
+      try {
+        fs.renameSync(mirrorPath, backupDir);
+        movedToBackup = true;
+        fs.renameSync(tempLink, mirrorPath);
+      } catch (swapErr) {
+        if (isSymlink(tempLink)) {
+          try {
+            removeSymlink(tempLink);
+          } catch {
+            // ignore cleanup error
+          }
+        }
+        if (movedToBackup && !fs.existsSync(mirrorPath) && fs.existsSync(backupDir)) {
+          try {
+            fs.renameSync(backupDir, mirrorPath);
+          } catch {
+            // ignore rollback error
+          }
+        }
+        throw swapErr;
+      }
+
+      fs.rmSync(backupDir, { recursive: true, force: true });
+      return true;
     } else {
       throw new ContextError(
         "AICTX_SKILL_MIRROR_CONFLICT",
@@ -217,29 +394,107 @@ export function createMirrorSymlink(
     }
   }
 
-  createSymlink(expectedTarget, mirrorPath);
+  createRawSymlink(sourceDir, mirrorPath, expectedTarget);
+  return true;
 }
 
-const COPY_BANNER_PREFIX = "<!-- _generated: do not edit here.";
-
+/**
+ * Create or refresh a copy-fallback mirror without mutating SKILL.md (preserving
+ * byte-identical YAML frontmatter). Tracks kit ownership and freshness via a
+ * `.ai-context-mirror.json` sidecar file. Returns `true` when written, `false` if current.
+ */
 export function createMirrorCopy(
   sourceDir: string,
   mirrorPath: string,
   repoRoot?: string,
-): void {
-  if (fs.existsSync(mirrorPath)) {
-    fs.rmSync(mirrorPath, { recursive: true, force: true });
+): boolean {
+  if (isSymlink(mirrorPath)) {
+    removeSymlink(mirrorPath);
+  } else if (fs.existsSync(mirrorPath)) {
+    if (readCopyMirrorMarker(mirrorPath) !== null) {
+      if (isCopyMirrorCurrent(sourceDir, mirrorPath, repoRoot)) {
+        return false;
+      }
+      fs.rmSync(mirrorPath, { recursive: true, force: true });
+    } else {
+      throw new ContextError(
+        "AICTX_SKILL_MIRROR_CONFLICT",
+        `Cannot create skill mirror at ${mirrorPath}: a real file or directory exists there. Either delete it or move skill source elsewhere.`,
+      );
+    }
   }
+
   copyDirRecursive(sourceDir, mirrorPath);
   restoreExecBits(mirrorPath);
 
-  const skillMdPath = path.join(mirrorPath, "SKILL.md");
-  const relSource = repoRoot
-    ? path.relative(repoRoot, path.join(sourceDir, "SKILL.md"))
-    : path.relative(path.dirname(mirrorPath), path.join(sourceDir, "SKILL.md"));
-  const body = readUtf8(skillMdPath);
-  const banner = `${COPY_BANNER_PREFIX} Source: ${toPosix(relSource)} -->\n`;
-  writeUtf8(skillMdPath, banner + body);
+  const marker: CopyMirrorMarker = {
+    generatedBy: "ai-context-kit",
+    source: expectedCopyMarkerSource(sourceDir, mirrorPath, repoRoot),
+    digest: computeDirDigest(sourceDir),
+  };
+  writeUtf8(
+    path.join(mirrorPath, COPY_MIRROR_MARKER_FILE),
+    JSON.stringify(marker, null, 2) + "\n",
+  );
+  return true;
+}
+
+export type SkillMirrorInspectionStatus =
+  | "ok-symlink"
+  | "ok-copy"
+  | "missing"
+  | "wrong-target"
+  | "stale-copy"
+  | "conflict";
+
+export interface SkillMirrorInspection {
+  plan: SkillMirrorPlan;
+  relPath: string;
+  status: SkillMirrorInspectionStatus;
+  actualTarget?: string;
+  expectedTarget: string;
+}
+
+export function inspectSkillMirror(
+  cwd: string,
+  plan: SkillMirrorPlan,
+): SkillMirrorInspection {
+  const relPath = toPosix(path.relative(cwd, plan.mirror));
+  const expectedTarget = computeSymlinkTarget(plan.mirror, plan.source);
+
+  if (isSymlink(plan.mirror)) {
+    const actualTarget = readSymlink(plan.mirror) ?? "";
+    if (
+      symlinkMatchesSource(plan.mirror, plan.source, actualTarget) &&
+      fs.existsSync(plan.mirror)
+    ) {
+      return { plan, relPath, status: "ok-symlink", actualTarget, expectedTarget };
+    }
+    return { plan, relPath, status: "wrong-target", actualTarget, expectedTarget };
+  }
+
+  if (!fs.existsSync(plan.mirror)) {
+    return { plan, relPath, status: "missing", expectedTarget };
+  }
+
+  if (readCopyMirrorMarker(plan.mirror) !== null) {
+    const current = isCopyMirrorCurrent(plan.source, plan.mirror, cwd);
+    return {
+      plan,
+      relPath,
+      status: current ? "ok-copy" : "stale-copy",
+      expectedTarget,
+    };
+  }
+
+  return { plan, relPath, status: "conflict", expectedTarget };
+}
+
+export function inspectSkillMirrors(
+  cwd: string,
+  plans: SkillMirrorPlan[],
+): SkillMirrorInspection[] {
+  return plans.map((plan) => inspectSkillMirror(cwd, plan));
 }
 
 export function planSkillMirrors(
@@ -339,8 +594,9 @@ export interface ApplyMirrorOptions {
 
 export interface ApplyMirrorResult {
   written: SkillMirrorPlan[];
+  unchanged: SkillMirrorPlan[];
   fallbackToCopy: SkillMirrorPlan[];
-  failed: { plan: SkillMirrorPlan; reason: string }[];
+  failed: { plan: SkillMirrorPlan; reason: string; error?: unknown }[];
 }
 
 export function applySkillMirrors(
@@ -348,8 +604,9 @@ export function applySkillMirrors(
   options: ApplyMirrorOptions = {},
 ): ApplyMirrorResult {
   const written: SkillMirrorPlan[] = [];
+  const unchanged: SkillMirrorPlan[] = [];
   const fallbackToCopy: SkillMirrorPlan[] = [];
-  const failed: { plan: SkillMirrorPlan; reason: string }[] = [];
+  const failed: { plan: SkillMirrorPlan; reason: string; error?: unknown }[] = [];
 
   const forceFallback =
     options.forceCopy === true ||
@@ -358,14 +615,22 @@ export function applySkillMirrors(
   for (const plan of plans) {
     try {
       if (forceFallback) {
-        createMirrorCopy(plan.source, plan.mirror, options.repoRoot);
-        fallbackToCopy.push({ ...plan, mode: "copy" });
+        const changed = createMirrorCopy(plan.source, plan.mirror, options.repoRoot);
+        if (changed) {
+          fallbackToCopy.push({ ...plan, mode: "copy" });
+        } else {
+          unchanged.push({ ...plan, mode: "copy" });
+        }
         continue;
       }
 
       try {
-        createMirrorSymlink(plan.source, plan.mirror);
-        written.push(plan);
+        const changed = createMirrorSymlink(plan.source, plan.mirror);
+        if (changed) {
+          written.push(plan);
+        } else {
+          unchanged.push(plan);
+        }
       } catch (error) {
         if (
           error instanceof ContextError &&
@@ -373,19 +638,47 @@ export function applySkillMirrors(
         ) {
           throw error;
         }
-        createMirrorCopy(plan.source, plan.mirror, options.repoRoot);
-        fallbackToCopy.push({ ...plan, mode: "copy" });
+        const changed = createMirrorCopy(plan.source, plan.mirror, options.repoRoot);
+        if (changed) {
+          fallbackToCopy.push({ ...plan, mode: "copy" });
+        } else {
+          unchanged.push({ ...plan, mode: "copy" });
+        }
       }
     } catch (error) {
       const reason =
         error instanceof ContextError
           ? `[${error.code}] ${error.message}`
           : String(error);
-      failed.push({ plan, reason });
+      failed.push({ plan, reason, error });
     }
   }
 
-  return { written, fallbackToCopy, failed };
+  return { written, unchanged, fallbackToCopy, failed };
+}
+
+export function getSkillMirrorBases(repoRoot: string, manifest: Manifest): string[] {
+  if (!manifest.skills) return [];
+  const mirrorBases: string[] = [];
+  for (const m of manifest.skills.mirrors) {
+    mirrorBases.push(path.join(repoRoot, m));
+  }
+  for (const [id, agentsPath] of Object.entries(manifest.targets)) {
+    if (id === "root") continue;
+    const scopeRoot = path.join(repoRoot, path.dirname(agentsPath));
+    for (const m of manifest.skills.mirrors) {
+      mirrorBases.push(path.join(scopeRoot, m));
+    }
+  }
+  return mirrorBases;
+}
+
+export function removeSkillMirrorEntry(mirrorPath: string): void {
+  if (isSymlink(mirrorPath)) {
+    fs.unlinkSync(mirrorPath);
+  } else if (readCopyMirrorMarker(mirrorPath) !== null) {
+    fs.rmSync(mirrorPath, { recursive: true, force: true });
+  }
 }
 
 export function findOrphanedSkillMirrors(
@@ -401,23 +694,12 @@ export function findOrphanedSkillMirrors(
     plannedMirrors === undefined ? undefined : new Set(plannedMirrors);
   const orphans: string[] = [];
 
-  const mirrorBases: string[] = [];
-  for (const m of manifest.skills.mirrors) {
-    mirrorBases.push(path.join(repoRoot, m));
-  }
-  for (const [id, agentsPath] of Object.entries(manifest.targets)) {
-    if (id === "root") continue;
-    const scopeRoot = path.join(repoRoot, path.dirname(agentsPath));
-    for (const m of manifest.skills.mirrors) {
-      mirrorBases.push(path.join(scopeRoot, m));
-    }
-  }
-
-  for (const base of mirrorBases) {
+  for (const base of getSkillMirrorBases(repoRoot, manifest)) {
     if (!fs.existsSync(base)) continue;
     for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
       const full = path.join(base, entry.name);
-      if (!isSymlink(full)) continue;
+      const isManagedMirror = isSymlink(full) || readCopyMirrorMarker(full) !== null;
+      if (!isManagedMirror) continue;
       // Plan-aware: a mirror whose exact path is not planned is orphaned even when
       // its skill still exists (e.g. it was excluded via an agents/excludeAgents filter).
       const orphaned =

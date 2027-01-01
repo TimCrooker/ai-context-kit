@@ -1,4 +1,4 @@
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,7 +33,7 @@ function readKitVersion(): string {
 export function classifyEntry(
   cwd: string,
   entryRelPath: string,
-  name: string
+  name: string,
 ): MigrateCurrentState {
   const abs = path.join(cwd, entryRelPath);
 
@@ -88,7 +88,7 @@ export function classifyEntry(
 export function computeAction(
   name: string,
   state: MigrateCurrentState,
-  skillsConfig: SkillsManifestBlock
+  skillsConfig: SkillsManifestBlock,
 ): Omit<MigrateEntry, "current_state" | "applied_at"> {
   const target = {
     source: `${skillsConfig.source}/${name}`,
@@ -150,7 +150,7 @@ export function generateMigrationPlan(cwd: string): MigratePlan {
     const manifest = loadManifest(cwd);
     if (!manifest.skills) {
       warnings.push(
-        "Manifest does not have a 'skills' block. Run `ai-context init --upgrade` to enable the skills subsystem before applying this plan."
+        "Manifest does not have a 'skills' block. Run `ai-context init --upgrade` to enable the skills subsystem before applying this plan.",
       );
       skillsConfig = DEFAULT_SKILLS_CONFIG;
     } else {
@@ -158,7 +158,7 @@ export function generateMigrationPlan(cwd: string): MigratePlan {
     }
   } catch {
     warnings.push(
-      "Could not load manifest. Plan uses default skills config (.ai/skills source, .agents+.claude mirrors)."
+      "Could not load manifest. Plan uses default skills config (.ai/skills source, .agents+.claude mirrors).",
     );
     skillsConfig = DEFAULT_SKILLS_CONFIG;
   }
@@ -220,13 +220,13 @@ export const MIGRATE_PLAN_REL_PATH = ".ai/migration-plan.json";
 export function writePlan(
   cwd: string,
   plan: MigratePlan,
-  options: { force?: boolean } = {}
+  options: { force?: boolean } = {},
 ): void {
   const planPath = path.join(cwd, MIGRATE_PLAN_REL_PATH);
   if (fs.existsSync(planPath) && !options.force) {
     throw new ContextError(
       "AICTX_MIGRATE_PLAN_EXISTS",
-      `Migration plan already exists at ${MIGRATE_PLAN_REL_PATH}. Use --force to overwrite.`
+      `Migration plan already exists at ${MIGRATE_PLAN_REL_PATH}. Use --force to overwrite.`,
     );
   }
   fs.mkdirSync(path.dirname(planPath), { recursive: true });
@@ -238,7 +238,7 @@ export function readPlan(cwd: string): MigratePlan {
   if (!fs.existsSync(planPath)) {
     throw new ContextError(
       "AICTX_MIGRATE_PLAN_NOT_FOUND",
-      `Migration plan not found at ${MIGRATE_PLAN_REL_PATH}. Run 'ai-context migrate plan' first.`
+      `Migration plan not found at ${MIGRATE_PLAN_REL_PATH}. Run 'ai-context migrate plan' first.`,
     );
   }
   const raw = fs.readFileSync(planPath, "utf8");
@@ -247,7 +247,7 @@ export function readPlan(cwd: string): MigratePlan {
   } catch (error) {
     throw new ContextError(
       "AICTX_MIGRATE_PLAN_INVALID",
-      `Migration plan at ${MIGRATE_PLAN_REL_PATH} is not valid JSON: ${(error as Error).message}`
+      `Migration plan at ${MIGRATE_PLAN_REL_PATH} is not valid JSON: ${(error as Error).message}`,
     );
   }
 }
@@ -255,17 +255,19 @@ export function readPlan(cwd: string): MigratePlan {
 export function checkApplyPreconditions(cwd: string): void {
   // 1. Git repo check
   try {
-    execSync("git rev-parse --git-dir", { cwd, stdio: "pipe" });
+    execFileSync("git", ["rev-parse", "--git-dir"], { cwd, stdio: "pipe" });
   } catch {
     throw new ContextError(
       "AICTX_MIGRATE_NOT_GIT_REPO",
-      `${cwd} is not a git repository. Migrate requires git for safe history-preserving moves.`
+      `${cwd} is not a git repository. Migrate requires git for safe history-preserving moves.`,
     );
   }
 
   // 2. Clean tree (exclude the migration plan file itself — it's always written before apply)
-  const statusLines = execSync("git status --porcelain", { cwd })
-    .toString()
+  const statusLines = execFileSync("git", ["status", "--porcelain"], {
+    cwd,
+    encoding: "utf8",
+  })
     .split("\n")
     .filter((line) => {
       const trimmed = line.trim();
@@ -277,7 +279,7 @@ export function checkApplyPreconditions(cwd: string): void {
   if (statusLines.length > 0) {
     throw new ContextError(
       "AICTX_MIGRATE_DIRTY_TREE",
-      `Git working tree is not clean. Commit or stash changes before running migrate apply.\n${statusLines.join("\n")}`
+      `Git working tree is not clean. Commit or stash changes before running migrate apply.\n${statusLines.join("\n")}`,
     );
   }
 
@@ -287,14 +289,14 @@ export function checkApplyPreconditions(cwd: string): void {
     if (!manifest.skills) {
       throw new ContextError(
         "AICTX_MIGRATE_NO_SKILLS_BLOCK",
-        `Manifest at .ai/context/manifest.json has no 'skills' block. Run 'ai-context init --upgrade' first.`
+        `Manifest at .ai/context/manifest.json has no 'skills' block. Run 'ai-context init --upgrade' first.`,
       );
     }
   } catch (error) {
     if (error instanceof ContextError) throw error;
     throw new ContextError(
       "AICTX_MIGRATE_NO_SKILLS_BLOCK",
-      `Could not validate manifest: ${(error as Error).message}`
+      `Could not validate manifest: ${(error as Error).message}`,
     );
   }
 }
@@ -305,15 +307,16 @@ function ensureDir(cwd: string, relPath: string): void {
 
 function gitMv(cwd: string, fromRel: string, toRel: string): void {
   ensureDir(cwd, path.dirname(toRel));
-  execSync(`git mv ${JSON.stringify(fromRel)} ${JSON.stringify(toRel)}`, { cwd });
+  execFileSync("git", ["mv", "--", fromRel, toRel], { cwd });
 }
 
 function gitCommit(cwd: string, message: string): void {
-  execSync(`git commit -q -m ${JSON.stringify(message)}`, { cwd });
+  execFileSync("git", ["commit", "-q", "-m", message], { cwd });
 }
 
-function gitAddPath(cwd: string, relPath: string): void {
-  execSync(`git add ${JSON.stringify(relPath)}`, { cwd });
+function gitAddPaths(cwd: string, relPaths: string[]): void {
+  if (relPaths.length === 0) return;
+  execFileSync("git", ["add", "--", ...relPaths], { cwd });
 }
 
 function createMirrorLink(cwd: string, mirrorRel: string, sourceRel: string): void {
@@ -322,7 +325,7 @@ function createMirrorLink(cwd: string, mirrorRel: string, sourceRel: string): vo
   const target = computeSymlinkTarget(mirrorAbs, sourceAbs);
   ensureDir(cwd, path.dirname(mirrorRel));
   createSymlink(target, mirrorAbs);
-  gitAddPath(cwd, mirrorRel);
+  gitAddPaths(cwd, [mirrorRel]);
 }
 
 export function executeMoveDir(cwd: string, entry: MigrateEntry): void {
@@ -338,12 +341,12 @@ export function executeConsolidateSymlink(cwd: string, entry: MigrateEntry): voi
   const underlyingSource = entry.current_state.underlying_source!;
   gitMv(cwd, underlyingSource, entry.target.source);
 
-  // 2. Remove the .claude/skills/<name> symlink (it's now pointing at a non-existent path)
+  // 2. Remove the .claude/skills/<name> symlink and stage ONLY that path (never git add -A)
   const claudeLinkPath = entry.current_state.path;
   const claudeLinkAbs = path.join(cwd, claudeLinkPath);
   if (isSymlink(claudeLinkAbs)) {
     fs.unlinkSync(claudeLinkAbs);
-    execSync(`git add -A`, { cwd }); // capture the deletion
+    gitAddPaths(cwd, [claudeLinkPath]);
   }
 
   // 3. Re-create both mirror symlinks pointing at the new .ai/skills/<name> source
@@ -400,11 +403,12 @@ export function applyPlan(cwd: string, options: ApplyPlanOptions = {}): ApplyPla
       entry.applied_at = new Date().toISOString();
       report.applied.push({ name: entry.name, action: entry.action });
     } catch (error) {
-      const reason = error instanceof ContextError ? `[${error.code}] ${error.message}` : String(error);
+      const reason =
+        error instanceof ContextError ? `[${error.code}] ${error.message}` : String(error);
       report.failed.push({ name: entry.name, reason });
       throw new ContextError(
         "AICTX_MIGRATE_ENTRY_FAILED",
-        `Failed to apply entry '${entry.name}': ${reason}. Migration halted. Fix and re-run.`
+        `Failed to apply entry '${entry.name}': ${reason}. Migration halted. Fix and re-run.`,
       );
     }
   }
@@ -420,7 +424,7 @@ export function applyPlan(cwd: string, options: ApplyPlanOptions = {}): ApplyPla
 
 export function executePromoteBareMd(cwd: string, entry: MigrateEntry): void {
   const sourcePath = entry.current_state.path;
-  const targetSkillMd = path.join(entry.target.source, "SKILL.md");
+  const targetSkillMd = path.posix.join(entry.target.source, "SKILL.md");
 
   const origContent = fs.readFileSync(path.join(cwd, sourcePath), "utf8");
   ensureDir(cwd, entry.target.source);
@@ -437,7 +441,8 @@ export function executePromoteBareMd(cwd: string, entry: MigrateEntry): void {
   fs.writeFileSync(path.join(cwd, targetSkillMd), newContent, "utf8");
   fs.unlinkSync(path.join(cwd, sourcePath));
 
-  execSync(`git add -A`, { cwd });
+  // Stage ONLY the moved/created paths — never git add -A (which would commit .ai/migration-plan.json)
+  gitAddPaths(cwd, [targetSkillMd, sourcePath]);
 
   for (const mirrorRel of entry.target.mirrors) {
     createMirrorLink(cwd, mirrorRel, entry.target.source);

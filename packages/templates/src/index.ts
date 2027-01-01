@@ -9,6 +9,13 @@ const templates: Record<string, Template> = {
 	monorepo: MONOREPO_TEMPLATE,
 };
 
+const MONOREPO_MARKER_FILES = [
+	"turbo.json",
+	"pnpm-workspace.yaml",
+	"nx.json",
+	"lerna.json",
+];
+
 export function listTemplates(): string[] {
 	return Object.keys(templates).sort((a, b) => a.localeCompare(b));
 }
@@ -25,8 +32,10 @@ export function getTemplate(name = "standard"): Template {
 }
 
 export function detectTemplate(cwd: string): string {
-	if (fs.existsSync(path.join(cwd, "turbo.json"))) {
-		return "monorepo";
+	for (const marker of MONOREPO_MARKER_FILES) {
+		if (fs.existsSync(path.join(cwd, marker))) {
+			return "monorepo";
+		}
 	}
 
 	const pkgPath = path.join(cwd, "package.json");
@@ -36,6 +45,14 @@ export function detectTemplate(cwd: string): string {
 				string,
 				unknown
 			>;
+			if (
+				(Array.isArray(pkg.workspaces) && pkg.workspaces.length > 0) ||
+				(pkg.workspaces !== null &&
+					typeof pkg.workspaces === "object" &&
+					!Array.isArray(pkg.workspaces))
+			) {
+				return "monorepo";
+			}
 			const devDeps = pkg.devDependencies as
 				| Record<string, unknown>
 				| undefined;

@@ -6,22 +6,90 @@ export interface SkillsManifestBlock {
   metaSkill?: boolean;
 }
 
+export interface CodexManifestBlock {
+  /** Exact top-level project_doc_max_bytes in .codex/config.toml: "auto" computes exact max AGENTS chain bytes. */
+  projectDocMaxBytes?: "auto" | number;
+  /** Default repo-root-relative cwd for Codex stdio MCP servers when transport.cwd is omitted. */
+  defaultStdioCwd?: string;
+}
+
+export interface HeadersManifestBlock {
+  /** Style of kit-awareness notice in generated root docs: "full" (default), "compact", or false (omitted). */
+  kitNotice?: "full" | "compact" | false;
+  /** Include "## Claude-Specific Notes" in root CLAUDE.md (default: true). */
+  claudeNotes?: boolean;
+  /** Include boilerplate intro above scoped AGENTS.md / CLAUDE.md files (default: true). */
+  scopedIntro?: boolean;
+  /** Custom build command shown in generated headers and notices (default: "ai-context build"). */
+  buildCommand?: string;
+}
+
+export interface DoctorRulesConfig {
+  requireGotchas?: boolean;
+  requireVerification?: boolean;
+  minLines?: number | false;
+  maxRootModuleLines?: number | false;
+  placeholders?: boolean;
+  brokenLinks?: boolean;
+  orphanedSources?: boolean;
+  skillBudgets?: boolean;
+}
+
+export interface DoctorManifestBlock {
+  rules?: DoctorRulesConfig;
+  ignorePaths?: string[];
+  maxSkillLines?: number;
+  budgetWarnPercent?: number;
+}
+
+export interface BudgetsManifestBlock {
+  rootDocMaxBytes?: number;
+  scopedDocMaxBytes?: number;
+  scopedChainMaxBytes?: number;
+  skillFrontmatterMaxBytes?: number;
+}
+
 export interface Manifest {
   version: 1;
   modulesDir: string;
   scopesFile: string;
   targets: Record<string, string>;
-  claudeOutput?: string;
+  claudeOutput?: string | null | false;
   skills?: SkillsManifestBlock;
   mcp?: McpManifestBlock;
+  codex?: CodexManifestBlock;
+  headers?: HeadersManifestBlock;
+  doctor?: DoctorManifestBlock;
+  budgets?: BudgetsManifestBlock;
 }
 
 // MCP primitive: declare servers once in .ai/mcp.json, fan out to each agent client.
 export type McpClientId = "claude" | "codex"; // v1; cursor/vscode/gemini added later
 
+export interface McpCodexOptions {
+  approvalMode?: string;
+  enabledTools?: string[];
+  disabledTools?: string[];
+  startupTimeoutSec?: number;
+  toolTimeoutSec?: number;
+  enabled?: boolean;
+  required?: boolean;
+}
+
 export type McpTransport =
-  | { type: "http" | "sse"; url: string }
-  | { type: "stdio"; command: string; args?: string[] };
+  | {
+      type: "http" | "sse";
+      url: string;
+      headers?: Record<string, string>;
+      envHeaders?: Record<string, string>;
+      bearerTokenEnvVar?: string;
+    }
+  | {
+      type: "stdio";
+      command: string;
+      args?: string[];
+      cwd?: string;
+    };
 
 export interface McpServer {
   name: string;
@@ -29,14 +97,18 @@ export interface McpServer {
   scope: "project" | "user";
   targets: McpClientId[];
   auth?: "oauth" | "env" | "none";
-  /** Values must be ${VAR} references, never literal secrets. */
+  /** Values must be ${VAR} references (or non-secret config), never literal secrets. */
   env?: Record<string, string>;
+  /** Host environment variable names forwarded to the MCP server. */
+  envVars?: string[];
   /** Backing skill name; defaults to a co-named .ai/skills/<name> when present. */
   skill?: string;
   /** When true, emit a catalog line into the root AGENTS.md/CLAUDE.md. */
   context?: boolean;
   /** Optional shell command run by `ai-context mcp setup <name>`. */
   setup?: string;
+  /** Optional Codex-specific MCP server configuration. */
+  codex?: McpCodexOptions;
 }
 
 export interface McpRegistry {
