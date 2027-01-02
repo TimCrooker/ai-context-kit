@@ -539,5 +539,147 @@ describe("buildAll with skills", () => {
       expect(staleBackups()).toEqual([]);
       expect(verifyAll(tmp).ok).toBe(true);
     });
+
+    it("never deletes a user symlink that only lexically points at the skill source", () => {
+      // `.agents/skills` is an alias into a nested workspace, so this relative target
+      // resolves to the workspace's skill, not to the (missing) configured one.
+      fs.mkdirSync(path.join(tmp, "workspace/.agents/skills"), { recursive: true });
+      fs.mkdirSync(path.join(tmp, ".agents"));
+      fs.symlinkSync("../workspace/.agents/skills", path.join(tmp, mirrorBase), "dir");
+      const userSkill = path.join(tmp, "workspace/.ai/skills/valid-skill");
+      fs.mkdirSync(userSkill, { recursive: true });
+      fs.writeFileSync(path.join(userSkill, "notes.txt"), "mine");
+      const name = ".valid-skill.aictx-link-123-0123456789ab";
+      const link = path.join(tmp, mirrorBase, name);
+      fs.symlinkSync("../../.ai/skills/valid-skill", link, "dir");
+      expect(fs.realpathSync(link)).toBe(fs.realpathSync(userSkill));
+      expect(fs.existsSync(path.join(tmp, ".ai/skills/valid-skill"))).toBe(false);
+
+      const expectUntouched = (): void => {
+        const result = buildAll(tmp);
+        expect(result.removed).toEqual([]);
+        expect(result.warnings.filter((w) => w.includes(name))).toEqual([]);
+        expect(fs.readlinkSync(link)).toBe("../../.ai/skills/valid-skill");
+        expect(fs.readFileSync(path.join(link, "notes.txt"), "utf8")).toBe("mine");
+      };
+      expectUntouched();
+
+      // Still the user's link when the configured skill exists but is a different directory.
+      fs.mkdirSync(path.join(tmp, ".ai/skills/valid-skill"));
+      fs.writeFileSync(
+        path.join(tmp, ".ai/skills/valid-skill/SKILL.md"),
+        "---\nname: valid-skill\ndescription: Another skill\n---\n\n# Valid skill\n",
+      );
+      expectUntouched();
+    });
+
+    /** Turns on every doc budget scan; they read all AGENTS.md and CLAUDE.md files. */
+    function enableBudgets(): void {
+      const manifestPath = path.join(tmp, ".ai/context/manifest.json");
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as object;
+      fs.writeFileSync(
+        manifestPath,
+        JSON.stringify({
+          ...manifest,
+          codex: { projectDocMaxBytes: "auto" },
+          budgets: { scopedChainMaxBytes: 100_000 },
+        }),
+      );
+    }
+
+    /** All six commands succeed, and the ones that report warnings mention `rel` once. */
+    function expectCommandsTolerate(rel: string): void {
+      const warnsOnce = (messages: string[]): void =>
+        expect(messages.filter((m) => m.includes(rel))).toHaveLength(1);
+      for (const options of [
+        {},
+        { check: true },
+        { check: true, removeOrphans: true },
+        { removeOrphans: true },
+      ]) {
+        const result = buildAll(tmp, options);
+        expect(result.upToDate).toBe(true);
+        expect(result.removed).toEqual([]);
+        warnsOnce(result.warnings);
+      }
+      const verify = verifyAll(tmp);
+      expect(verify.errors).toEqual([]);
+      expect(verify.ok).toBe(true);
+      warnsOnce(verify.warnings);
+      const report = doctor(tmp);
+      expect(report.issues).toEqual([]);
+      warnsOnce(report.suggestions);
+      expect(diffGenerated(tmp).items).toEqual([]);
+    }
+
+    it.each([
+      ["the file system walk", false],
+      ["Git", true],
+    ])("keeps and ignores a backup whose marker is locked when listing files via %s", (_label, useGit) => {
+      if (useGit) execFileSync("git", ["init", "-q"], { cwd: tmp });
+      enableBudgets();
+      buildAll(tmp);
+      const dir = writeBackup(backupName);
+      fs.writeFileSync(path.join(dir, "AGENTS.md"), "# Locked\n");
+      const files = fs.readdirSync(dir).sort();
+
+      // Removal is not locked: only the ownership check keeps the directory alive.
+      const unlock = lockFs(["readFileSync"], (target) => target.includes(".aictx-bak-"));
+      try {
+        expectCommandsTolerate(`${mirrorBase}/${backupName}`);
+        expect(buildAll(tmp).warnings).toEqual([expect.stringContaining("EBUSY")]);
+      } finally {
+        unlock();
+      }
+      expect(fs.readdirSync(dir).sort()).toEqual(files);
+
+      // Once the marker is readable again it proves ownership.
+      expect(buildAll(tmp).removed).toEqual([`${mirrorBase}/${backupName}`]);
+      expect(staleBackups()).toEqual([]);
+    });
+
+    it.each([
+      ["the file system walk", false],
+      ["Git", true],
+    ])("ignores a locked backup under its physical path when listing files via %s", (_label, useGit) => {
+      if (useGit) execFileSync("git", ["init", "-q"], { cwd: tmp });
+      enableBudgets();
+      fs.mkdirSync(path.join(tmp, ".agents/store"), { recursive: true });
+      fs.symlinkSync("store", path.join(tmp, mirrorBase), "dir");
+      buildAll(tmp);
+      const dir = writeBackup(backupName);
+      fs.mkdirSync(path.join(dir, "nested"));
+      fs.writeFileSync(path.join(dir, "nested/AGENTS.md"), "# Locked\n");
+
+      const inBackup = (target: string): boolean => target.includes(".aictx-bak-");
+      const unlockRemoval = lockFs(["rmSync", "unlinkSync", "rmdirSync"], inBackup);
+      const unlockReads = lockFs(
+        ["readFileSync"],
+        (target) => inBackup(target) && target.endsWith(".md"),
+      );
+      try {
+        const physical = path.join(tmp, ".agents/store", backupName, "nested/AGENTS.md");
+        expect(() => fs.readFileSync(physical)).toThrow("EBUSY");
+        expectCommandsTolerate(`${mirrorBase}/${backupName}`);
+        expect(staleBackups()).toEqual([backupName]);
+      } finally {
+        unlockReads();
+        unlockRemoval();
+      }
+
+      expect(buildAll(tmp).removed).toEqual([`${mirrorBase}/${backupName}`]);
+      expect(staleBackups()).toEqual([]);
+    });
+
+    it("still counts the skill source's docs while a temp link to it is left over", () => {
+      enableBudgets();
+      fs.writeFileSync(path.join(tmp, ".ai/skills/demo/AGENTS.md"), "x".repeat(50_000));
+      buildAll(tmp);
+      fs.symlinkSync("../../.ai/skills/demo", path.join(tmp, mirrorBase, linkName), "dir");
+
+      // Excluding the link's target would change the expected project_doc_max_bytes.
+      expect(buildAll(tmp, { check: true }).upToDate).toBe(true);
+      expect(verifyAll(tmp).errors).toEqual([]);
+    });
   });
 });

@@ -61,6 +61,8 @@ import {
   readCopyMirrorMarker,
   removeSkillMirrorEntry,
   removeStaleSwapArtifacts,
+  swapArtifactExclusions,
+  type SwapArtifact,
 } from "./skills.js";
 import {
   loadMcpRegistry,
@@ -109,8 +111,8 @@ interface LoadedProjectContext {
 
 function gatherGeneratedFiles(cwd: string, manifest: Manifest): string[] {
   // Mirror swap leftovers may be locked, so their contents must never be read.
-  const swapArtifacts = findStaleSwapArtifacts(cwd, manifest);
-  return projectMarkdownFiles(cwd, swapArtifacts).filter((file) => {
+  const excludedDirs = swapArtifactExclusions(cwd, manifest);
+  return projectMarkdownFiles(cwd, excludedDirs).filter((file) => {
     const content = readUtf8(path.join(cwd, file));
     return (
       content.includes(GENERATED_HEADER_MARKER) ||
@@ -133,7 +135,7 @@ function resolveExpectedProjectDocMaxBytes(
       "AGENTS",
       docOutputs,
       excludedPaths,
-      findStaleSwapArtifacts(cwd, manifest),
+      swapArtifactExclusions(cwd, manifest),
     );
     return computed > 0 ? computed : AI_CONTEXT_DEFAULT_MAX_BYTES;
   }
@@ -272,11 +274,16 @@ function writeOutputs(
   return result;
 }
 
+function unreadableSwapArtifactWarning(cwd: string, artifact: SwapArtifact): string {
+  return `Could not check whether ${toPosix(path.relative(cwd, artifact.path))} is a stale skill mirror backup (${artifact.reason}). It was left in place and its contents are ignored; the next build will check again`;
+}
+
 function staleSwapArtifactWarnings(cwd: string, manifest: Manifest): string[] {
   const buildCmd = manifest.headers?.buildCommand ?? "ai-context build";
-  return findStaleSwapArtifacts(cwd, manifest).map(
-    (artifact) =>
-      `Stale skill mirror backup left on disk: ${toPosix(path.relative(cwd, artifact))}. Run: ${buildCmd} (or delete it manually)`,
+  return findStaleSwapArtifacts(cwd, manifest).map((artifact) =>
+    artifact.state === "unreadable"
+      ? unreadableSwapArtifactWarning(cwd, artifact)
+      : `Stale skill mirror backup left on disk: ${toPosix(path.relative(cwd, artifact.path))}. Run: ${buildCmd} (or delete it manually)`,
   );
 }
 
@@ -331,6 +338,9 @@ function buildFromContext(
         result.warnings.push(
           `Could not remove stale skill mirror backup ${toPosix(path.relative(cwd, artifact))} (${reason}). The next build will retry; it is safe to delete manually`,
         );
+      }
+      for (const artifact of swept.unreadable) {
+        result.warnings.push(unreadableSwapArtifactWarning(cwd, artifact));
       }
       if (options.removeOrphans) {
         const orphans = findOrphanedSkillMirrors(
@@ -559,7 +569,7 @@ function verifyManifestBudgets(
   if (budgets.scopedChainMaxBytes !== undefined) {
     const strictChain = computeDocChainBudget(cwd, {
       maxBytes: budgets.scopedChainMaxBytes,
-      excludedDirs: findStaleSwapArtifacts(cwd, ctx.manifest),
+      excludedDirs: swapArtifactExclusions(cwd, ctx.manifest),
     });
     if (strictChain) {
       for (const entry of strictChain.entries) {
@@ -729,7 +739,7 @@ function verifyFromContext(
   const budgetReport = computeDocChainBudget(cwd, {
     codexMaxBytes: codexMax,
     claudeMaxBytes: ctx.manifest.budgets?.scopedChainMaxBytes ?? null,
-    excludedDirs: findStaleSwapArtifacts(cwd, ctx.manifest),
+    excludedDirs: swapArtifactExclusions(cwd, ctx.manifest),
   });
 
   if (budgetReport) {
