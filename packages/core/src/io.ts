@@ -38,14 +38,19 @@ export function removeFile(filePath: string): void {
   }
 }
 
-export function walkFiles(root: string, skipDirs: Set<string>): string[] {
+export function walkFiles(
+  root: string,
+  skipDirs: Set<string>,
+  excludedDirs: readonly string[] = [],
+): string[] {
+  const excluded = new Set(excludedDirs);
   const collected: string[] = [];
 
   function walk(dir: string): void {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const abs = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (skipDirs.has(entry.name)) {
+        if (skipDirs.has(entry.name) || excluded.has(abs)) {
           continue;
         }
         walk(abs);
@@ -61,7 +66,14 @@ export function walkFiles(root: string, skipDirs: Set<string>): string[] {
   return collected;
 }
 
-export function projectMarkdownFiles(cwd: string): string[] {
+/**
+ * Repo-relative Markdown files under `cwd`. Nothing inside `excludedDirs` (paths built
+ * from `cwd`) is listed, and the non-Git walk never opens those directories.
+ */
+export function projectMarkdownFiles(
+  cwd: string,
+  excludedDirs: readonly string[] = [],
+): string[] {
   const gitOptions = { cwd, encoding: "utf8" as const, env: { ...process.env, LC_ALL: "C" } };
   const probe = spawnSync("git", ["rev-parse", "--is-inside-work-tree"], gitOptions);
   if (probe.error && (probe.error as NodeJS.ErrnoException).code !== "ENOENT") {
@@ -73,15 +85,17 @@ export function projectMarkdownFiles(cwd: string): string[] {
       ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "*.md"],
       { ...gitOptions, maxBuffer: Infinity }
     );
-    return [...new Set(files.split("\0").filter(Boolean))].filter((file) =>
-      fs.lstatSync(path.join(cwd, file), { throwIfNoEntry: false })?.isFile()
-    );
+    return [...new Set(files.split("\0").filter(Boolean))].filter((file) => {
+      const abs = path.join(cwd, file);
+      if (excludedDirs.some((dir) => abs.startsWith(dir + path.sep))) return false;
+      return fs.lstatSync(abs, { throwIfNoEntry: false })?.isFile();
+    });
   }
   if (!probe.error && probe.status !== 0 && !probe.stderr.includes("not a git repository")) {
     throw new Error(probe.stderr.trim() || "Could not determine the Git work tree.");
   }
 
-  return walkFiles(cwd, FALLBACK_SKIP_DIRS)
+  return walkFiles(cwd, FALLBACK_SKIP_DIRS, excludedDirs)
     .filter((file) => file.endsWith(".md"))
     .map((file) => toPosix(path.relative(cwd, file)));
 }
