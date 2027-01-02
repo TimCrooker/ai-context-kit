@@ -742,10 +742,23 @@ export interface SwapArtifact {
   reason?: string;
 }
 
+/**
+ * Resolve a path the way the OS does. Plain fs.realpathSync collapses `..` in a link
+ * target as text before it follows symlinks, so `alias/../x` can give the wrong place.
+ */
+function realpathNative(p: string): string {
+  return fs.realpathSync.native(p);
+}
+
 /** True when both paths exist and resolve to the same place on disk. */
 function isSamePhysicalPath(a: string, b: string): boolean {
   try {
-    return fs.realpathSync(a) === fs.realpathSync(b);
+    if (realpathNative(a) !== realpathNative(b)) return false;
+    const statA = fs.statSync(a, { bigint: true });
+    const statB = fs.statSync(b, { bigint: true });
+    // Some Windows file systems report no inode; the real paths have to do there.
+    if (statA.ino === 0n || statB.ino === 0n) return true;
+    return statA.dev === statB.dev && statA.ino === statB.ino;
   } catch {
     return false;
   }
@@ -824,10 +837,10 @@ export function swapArtifactExclusions(repoRoot: string, manifest: Manifest): st
     try {
       // Resolve the parent only: a temp link itself resolves to the live skill source.
       const physical = path.join(
-        fs.realpathSync(path.dirname(artifact)),
+        realpathNative(path.dirname(artifact)),
         path.basename(artifact),
       );
-      const relative = path.relative(fs.realpathSync(repoRoot), physical);
+      const relative = path.relative(realpathNative(repoRoot), physical);
       if (relative.split(path.sep)[0] === ".." || path.isAbsolute(relative)) continue;
       excluded.add(physical);
       // Scans build their paths from `repoRoot`, which may be a symlink too.

@@ -573,6 +573,25 @@ describe("buildAll with skills", () => {
       expectUntouched();
     });
 
+    it("never deletes a user symlink whose target goes up through another symlink", () => {
+      // `alias/..` is `workspace`, so the link points at the workspace's skill even though
+      // collapsing the `..` as text would give the configured one, which also exists.
+      const userSkill = path.join(tmp, "workspace/.ai/skills/demo");
+      fs.mkdirSync(path.join(tmp, "workspace/inner"), { recursive: true });
+      fs.mkdirSync(userSkill, { recursive: true });
+      fs.writeFileSync(path.join(userSkill, "notes.txt"), "mine");
+      fs.symlinkSync("workspace/inner", path.join(tmp, "alias"), "dir");
+      buildAll(tmp);
+      const link = path.join(tmp, mirrorBase, linkName);
+      const target = "../../alias/../.ai/skills/demo";
+      fs.symlinkSync(target, link, "dir");
+      expect(fs.statSync(link).ino).toBe(fs.statSync(userSkill).ino);
+
+      expectLeftAlone(linkName);
+      expect(fs.readlinkSync(link)).toBe(target);
+      expect(fs.readFileSync(path.join(link, "notes.txt"), "utf8")).toBe("mine");
+    });
+
     /** Turns on every doc budget scan; they read all AGENTS.md and CLAUDE.md files. */
     function enableBudgets(): void {
       const manifestPath = path.join(tmp, ".ai/context/manifest.json");
@@ -638,14 +657,10 @@ describe("buildAll with skills", () => {
       expect(staleBackups()).toEqual([]);
     });
 
-    it.each([
-      ["the file system walk", false],
-      ["Git", true],
-    ])("ignores a locked backup under its physical path when listing files via %s", (_label, useGit) => {
+    /** `physicalBase` is the real directory that the symlinked mirror base resolves to. */
+    function expectPhysicalBackupIgnored(physicalBase: string, useGit: boolean): void {
       if (useGit) execFileSync("git", ["init", "-q"], { cwd: tmp });
       enableBudgets();
-      fs.mkdirSync(path.join(tmp, ".agents/store"), { recursive: true });
-      fs.symlinkSync("store", path.join(tmp, mirrorBase), "dir");
       buildAll(tmp);
       const dir = writeBackup(backupName);
       fs.mkdirSync(path.join(dir, "nested"));
@@ -658,7 +673,7 @@ describe("buildAll with skills", () => {
         (target) => inBackup(target) && target.endsWith(".md"),
       );
       try {
-        const physical = path.join(tmp, ".agents/store", backupName, "nested/AGENTS.md");
+        const physical = path.join(tmp, physicalBase, backupName, "nested/AGENTS.md");
         expect(() => fs.readFileSync(physical)).toThrow("EBUSY");
         expectCommandsTolerate(`${mirrorBase}/${backupName}`);
         expect(staleBackups()).toEqual([backupName]);
@@ -669,6 +684,28 @@ describe("buildAll with skills", () => {
 
       expect(buildAll(tmp).removed).toEqual([`${mirrorBase}/${backupName}`]);
       expect(staleBackups()).toEqual([]);
+    }
+
+    it.each([
+      ["the file system walk", false],
+      ["Git", true],
+    ])("ignores a locked backup under its physical path when listing files via %s", (_label, useGit) => {
+      fs.mkdirSync(path.join(tmp, ".agents/store"), { recursive: true });
+      fs.symlinkSync("store", path.join(tmp, mirrorBase), "dir");
+      expectPhysicalBackupIgnored(".agents/store", useGit);
+    });
+
+    it.each([
+      ["the file system walk", false],
+      ["Git", true],
+    ])("ignores a locked backup when the mirror base goes up through another symlink, via %s", (_label, useGit) => {
+      // `pivot/..` is `workspace`, not `.agents`, so the base is really `workspace/store`.
+      fs.mkdirSync(path.join(tmp, "workspace/inner"), { recursive: true });
+      fs.mkdirSync(path.join(tmp, "workspace/store"));
+      fs.mkdirSync(path.join(tmp, ".agents"));
+      fs.symlinkSync("../workspace/inner", path.join(tmp, ".agents/pivot"), "dir");
+      fs.symlinkSync("pivot/../store", path.join(tmp, mirrorBase), "dir");
+      expectPhysicalBackupIgnored("workspace/store", useGit);
     });
 
     it("still counts the skill source's docs while a temp link to it is left over", () => {
