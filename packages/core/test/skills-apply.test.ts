@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applySkillMirrors, readCopyMirrorMarker } from "../src/skills.js";
 import type { SkillMirrorPlan } from "../src/types.js";
 
@@ -54,6 +54,35 @@ describe("applySkillMirrors", () => {
     const second = applySkillMirrors(plans, { forceCopy: true, repoRoot: tmp });
     expect(second.fallbackToCopy).toHaveLength(0);
     expect(second.unchanged).toHaveLength(1);
+  });
+
+  it("keeps the live symlink when removing the replaced copy mirror's backup fails", () => {
+    const source = makeSource("alpha");
+    const mirror = path.join(tmp, ".agents/skills/alpha");
+    const plans: SkillMirrorPlan[] = [{ source, mirror, mode: "symlink" }];
+    applySkillMirrors(plans, { forceCopy: true, repoRoot: tmp });
+    expect(readCopyMirrorMarker(mirror)).not.toBeNull();
+
+    const realRmSync = fs.rmSync;
+    let backupRemovals = 0;
+    const spy = vi.spyOn(fs, "rmSync").mockImplementation((target, options) => {
+      if (String(target).includes(".aictx-bak-")) {
+        backupRemovals += 1;
+        throw Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" });
+      }
+      realRmSync(target, options);
+    });
+
+    try {
+      const result = applySkillMirrors(plans, { forceCopy: false, repoRoot: tmp });
+      expect(backupRemovals).toBe(1);
+      expect(result.written).toEqual(plans);
+      expect(result.fallbackToCopy).toHaveLength(0);
+      expect(result.failed).toHaveLength(0);
+      expect(fs.lstatSync(mirror).isSymbolicLink()).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("records failures with their reasons rather than throwing", () => {

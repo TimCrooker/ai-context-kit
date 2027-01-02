@@ -384,7 +384,14 @@ export function createMirrorSymlink(
         throw swapErr;
       }
 
-      fs.rmSync(backupDir, { recursive: true, force: true });
+      // The new symlink is already live, so a failed backup removal must not escape:
+      // applySkillMirrors would treat it as a symlink failure and replace the link
+      // with a copy.
+      try {
+        fs.rmSync(backupDir, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup error
+      }
       return true;
     } else {
       throw new ContextError(
