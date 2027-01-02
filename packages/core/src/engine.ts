@@ -55,8 +55,8 @@ import {
   findOrphanedSkillMirrors,
   findStaleSwapArtifacts,
   getSkillMirrorBases,
+  hasSwapArtifactName,
   inspectSkillMirrors,
-  isSwapArtifact,
   planSkillMirrors,
   readCopyMirrorMarker,
   removeSkillMirrorEntry,
@@ -107,8 +107,10 @@ interface LoadedProjectContext {
   expectedProjectDocMaxBytes: number | null;
 }
 
-function gatherGeneratedFiles(cwd: string): string[] {
-  return projectMarkdownFiles(cwd).filter((file) => {
+function gatherGeneratedFiles(cwd: string, manifest: Manifest): string[] {
+  // Mirror swap leftovers may be locked, so their contents must never be read.
+  const swapArtifacts = findStaleSwapArtifacts(cwd, manifest);
+  return projectMarkdownFiles(cwd, swapArtifacts).filter((file) => {
     const content = readUtf8(path.join(cwd, file));
     return (
       content.includes(GENERATED_HEADER_MARKER) ||
@@ -131,6 +133,7 @@ function resolveExpectedProjectDocMaxBytes(
       "AGENTS",
       docOutputs,
       excludedPaths,
+      findStaleSwapArtifacts(cwd, manifest),
     );
     return computed > 0 ? computed : AI_CONTEXT_DEFAULT_MAX_BYTES;
   }
@@ -224,6 +227,7 @@ function loadProjectContext(
 
 function writeOutputs(
   cwd: string,
+  manifest: Manifest,
   outputs: GeneratedOutput[],
   options: BuildOptions,
 ): BuildResult {
@@ -253,7 +257,7 @@ function writeOutputs(
 
   if (options.removeOrphans) {
     const expected = new Set(outputs.map((o) => o.path));
-    const generatedFiles = gatherGeneratedFiles(cwd);
+    const generatedFiles = gatherGeneratedFiles(cwd, manifest);
     for (const generated of generatedFiles) {
       if (!expected.has(generated)) {
         result.upToDate = false;
@@ -281,7 +285,7 @@ function buildFromContext(
   ctx: LoadedProjectContext,
   options: BuildOptions,
 ): BuildResult {
-  const result = writeOutputs(cwd, ctx.docOutputs, options);
+  const result = writeOutputs(cwd, ctx.manifest, ctx.docOutputs, options);
   const removedMarkdownOrphans = [...result.removed];
   result.warnings.push(...ctx.wiringWarnings);
 
@@ -402,7 +406,7 @@ function buildFromContext(
 
   if (auxOutputs.length > 0) {
     // Never pass removeOrphans here: writeOutputs' orphan scan checks markdown files.
-    const auxResult = writeOutputs(cwd, auxOutputs, {
+    const auxResult = writeOutputs(cwd, ctx.manifest, auxOutputs, {
       ...options,
       removeOrphans: false,
     });
@@ -449,7 +453,7 @@ function diffFromContext(cwd: string, ctx: LoadedProjectContext): DiffReport {
   }
 
   const expectedDocs = new Set(ctx.docOutputs.map((o) => o.path));
-  for (const generated of gatherGeneratedFiles(cwd)) {
+  for (const generated of gatherGeneratedFiles(cwd, ctx.manifest)) {
     if (!expectedDocs.has(generated)) {
       items.push({ path: generated, type: "delete" });
     }
@@ -555,6 +559,7 @@ function verifyManifestBudgets(
   if (budgets.scopedChainMaxBytes !== undefined) {
     const strictChain = computeDocChainBudget(cwd, {
       maxBytes: budgets.scopedChainMaxBytes,
+      excludedDirs: findStaleSwapArtifacts(cwd, ctx.manifest),
     });
     if (strictChain) {
       for (const entry of strictChain.entries) {
@@ -596,7 +601,7 @@ function verifyFromContext(
 
   // Check outputs & mirrors without throwing early on skill conflict so we report everything
   let buildUpToDate = true;
-  const docCheck = writeOutputs(cwd, ctx.docOutputs, {
+  const docCheck = writeOutputs(cwd, ctx.manifest, ctx.docOutputs, {
     manifestPath: options.manifestPath,
     check: true,
     dryRun: true,
@@ -606,7 +611,7 @@ function verifyFromContext(
   if (!docCheck.upToDate) buildUpToDate = false;
 
   if (ctx.auxOutputs.length > 0) {
-    const auxCheck = writeOutputs(cwd, ctx.auxOutputs, {
+    const auxCheck = writeOutputs(cwd, ctx.manifest, ctx.auxOutputs, {
       manifestPath: options.manifestPath,
       check: true,
       dryRun: true,
@@ -687,7 +692,7 @@ function verifyFromContext(
   // Check orphaned generated markdown files and orphaned skill mirrors
   const expectedDocs = new Set(ctx.docOutputs.map((o) => o.path));
   const orphanPaths: string[] = [];
-  for (const generated of gatherGeneratedFiles(cwd)) {
+  for (const generated of gatherGeneratedFiles(cwd, ctx.manifest)) {
     if (!expectedDocs.has(generated)) {
       orphanPaths.push(generated);
     }
@@ -724,6 +729,7 @@ function verifyFromContext(
   const budgetReport = computeDocChainBudget(cwd, {
     codexMaxBytes: codexMax,
     claudeMaxBytes: ctx.manifest.budgets?.scopedChainMaxBytes ?? null,
+    excludedDirs: findStaleSwapArtifacts(cwd, ctx.manifest),
   });
 
   if (budgetReport) {
@@ -952,7 +958,8 @@ export function doctor(
       if (!fs.existsSync(base)) continue;
       for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
         const full = path.join(base, entry.name);
-        if (isSwapArtifact(full)) continue; // already reported by verify
+        // Never a mirror; verify already reports the ones the kit left behind.
+        if (hasSwapArtifactName(entry.name)) continue;
         const relPath = toPosix(path.relative(cwd, full));
         if (isSymlink(full)) {
           const target = readSymlink(full);

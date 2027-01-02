@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { computeDocChainBudget } from "../src/budget.js";
 import { ContextError, formatContextError, isContextError } from "../src/errors.js";
 import { ensureDirForFile, exists, readUtf8, removeFile, walkFiles, writeUtf8 } from "../src/io.js";
@@ -52,6 +52,23 @@ describe("io helpers", () => {
 
     removeFile(filePath);
     expect(exists(filePath)).toBe(false);
+  });
+
+  it("never opens an excluded directory while walking", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ai-context-io-"));
+    const locked = path.join(tmp, "a", "locked");
+    writeUtf8(path.join(locked, "in.md"), "x");
+    writeUtf8(path.join(tmp, "b", "locked", "out.md"), "x");
+
+    const readdir = vi.spyOn(fs, "readdirSync");
+    try {
+      const walked = walkFiles(tmp, new Set(), [locked]);
+      expect(walked).toEqual([path.join(tmp, "b", "locked", "out.md")]);
+      expect(readdir.mock.calls.map(([dir]) => dir)).not.toContain(locked);
+    } finally {
+      readdir.mockRestore();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
 

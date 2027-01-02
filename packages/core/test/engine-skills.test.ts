@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -290,26 +291,253 @@ describe("buildAll with skills", () => {
       expect(buildAll(tmp).upToDate).toBe(true);
     });
 
-    it("removes partially deleted backups and leftover temp links but not lookalike user content", () => {
+    const backupName = ".demo.aictx-bak-123-0123456789ab";
+    const linkName = ".demo.aictx-link-123-0123456789ab";
+
+    function writeBackup(name: string, skill = "demo"): string {
+      const dir = path.join(tmp, mirrorBase, name);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "SKILL.md"), "leftover");
+      fs.writeFileSync(
+        path.join(dir, ".ai-context-mirror.json"),
+        JSON.stringify({ generatedBy: "ai-context-kit", source: `.ai/skills/${skill}`, digest: "x" }),
+      );
+      return dir;
+    }
+
+    /** Runs every command that could delete or report a mirror entry. */
+    function expectLeftAlone(rel: string): void {
+      for (const result of [
+        buildAll(tmp),
+        buildAll(tmp, { check: true, removeOrphans: true }),
+        buildAll(tmp, { removeOrphans: true }),
+      ]) {
+        expect(result.removed).toEqual([]);
+        expect(result.warnings.filter((w) => w.includes(rel))).toEqual([]);
+      }
+      expect(diffGenerated(tmp).items).toEqual([]);
+      const verify = verifyAll(tmp);
+      expect(verify.ok).toBe(true);
+      expect(verify.warnings.filter((w) => w.includes(rel))).toEqual([]);
+    }
+
+    it("removes owned backups, emptied backups, and leftover temp links", () => {
       buildAll(tmp);
       const base = path.join(tmp, mirrorBase);
-      // A removal that failed partway can have deleted the marker already.
-      const partial = path.join(base, ".demo.aictx-bak-123-0123456789ab");
-      fs.mkdirSync(partial);
-      fs.writeFileSync(path.join(partial, "SKILL.md"), "leftover");
-      const link = path.join(base, ".demo.aictx-link-123-0123456789ab");
-      fs.symlinkSync("../../.ai/skills/demo", link, "dir");
-      const userDir = path.join(base, ".demo.aictx-bak-notes");
-      fs.mkdirSync(userDir);
+      writeBackup(backupName);
+      // Only the final rmdir failed: the marker is gone, and so is everything else.
+      const emptied = ".demo.aictx-bak-124-0123456789ab";
+      fs.mkdirSync(path.join(base, emptied));
+      fs.symlinkSync("../../.ai/skills/demo", path.join(base, linkName), "dir");
 
       expect(verifyAll(tmp).ok).toBe(true);
       const result = buildAll(tmp);
-      expect(result.removed.sort()).toEqual([
-        `${mirrorBase}/.demo.aictx-bak-123-0123456789ab`,
-        `${mirrorBase}/.demo.aictx-link-123-0123456789ab`,
-      ]);
-      expect(fs.existsSync(userDir)).toBe(true);
+      expect(result.removed.sort()).toEqual(
+        [backupName, emptied, linkName].map((name) => `${mirrorBase}/${name}`).sort(),
+      );
+      expect(result.warnings).toEqual([]);
+      expect(fs.readdirSync(base)).toEqual(["demo"]);
       expect(fs.existsSync(path.join(tmp, ".ai/skills/demo/SKILL.md"))).toBe(true);
+    });
+
+    it("removes a leftover once when two mirror bases resolve to the same directory", () => {
+      buildAll(tmp);
+      fs.rmSync(path.join(tmp, ".claude/skills"), { recursive: true });
+      fs.symlinkSync("../.agents/skills", path.join(tmp, ".claude/skills"), "dir");
+      writeBackup(backupName);
+
+      const result = buildAll(tmp);
+      expect(result.removed).toEqual([`${mirrorBase}/${backupName}`]);
+      expect(result.warnings).toEqual([]);
+      expect(staleBackups()).toEqual([]);
+    });
+
+    it.each([
+      ["an impossible skill name", ".My.notes.aictx-bak-123-0123456789ab"],
+      ["a valid skill name", ".valid-skill.aictx-bak-123-0123456789ab"],
+      ["an active skill name", backupName],
+      ["a non-generated suffix", ".demo.aictx-bak-notes"],
+    ])("never deletes a markerless user directory with %s", (_label, name) => {
+      buildAll(tmp);
+      const dir = path.join(tmp, mirrorBase, name);
+      fs.mkdirSync(path.join(dir, "nested"), { recursive: true });
+      fs.writeFileSync(path.join(dir, "nested/notes.md"), "mine");
+
+      expectLeftAlone(name);
+      expect(fs.readFileSync(path.join(dir, "nested/notes.md"), "utf8")).toBe("mine");
+    });
+
+    it.each([
+      ["an impossible skill name", ".My.notes.aictx-bak-123-0123456789ab", "My.notes"],
+      ["another skill's marker", backupName, "other"],
+    ])("never deletes a marked directory with %s", (_label, name, skill) => {
+      buildAll(tmp);
+      const dir = writeBackup(name, skill);
+
+      expectLeftAlone(name);
+      expect(fs.readFileSync(path.join(dir, "SKILL.md"), "utf8")).toBe("leftover");
+    });
+
+    it("never deletes a directory whose marker is not a kit marker", () => {
+      buildAll(tmp);
+      const dir = writeBackup(backupName);
+      fs.writeFileSync(path.join(dir, ".ai-context-mirror.json"), '{"generatedBy":"someone-else"}');
+
+      expectLeftAlone(backupName);
+      expect(fs.readFileSync(path.join(dir, "SKILL.md"), "utf8")).toBe("leftover");
+    });
+
+    it.each([
+      ["outside the skills root", ".valid-skill.aictx-link-123-0123456789ab", "../../user-notes"],
+      ["at a different skill", ".valid-skill.aictx-link-123-0123456789ab", "../../.ai/skills/demo"],
+      ["with an impossible skill name", ".My.notes.aictx-link-123-0123456789ab", "../../user-notes"],
+    ])("never deletes a symlink %s", (_label, name, target) => {
+      buildAll(tmp);
+      fs.mkdirSync(path.join(tmp, "user-notes"));
+      fs.writeFileSync(path.join(tmp, "user-notes/notes.txt"), "mine");
+      const link = path.join(tmp, mirrorBase, name);
+      fs.symlinkSync(target, link, "dir");
+
+      expectLeftAlone(name);
+      expect(fs.readlinkSync(link)).toBe(target);
+      expect(fs.readFileSync(path.join(tmp, "user-notes/notes.txt"), "utf8")).toBe("mine");
+    });
+
+    /** Fail `methods` with EBUSY for any path that `isLocked` accepts. */
+    function lockFs(
+      methods: ("rmSync" | "unlinkSync" | "rmdirSync" | "readFileSync")[],
+      isLocked: (target: string) => boolean,
+    ): () => void {
+      const spies = methods.map((method) => {
+        const real = fs[method] as (...args: unknown[]) => unknown;
+        return vi.spyOn(fs, method).mockImplementation(((...args: unknown[]) => {
+          if (isLocked(String(args[0]))) {
+            throw Object.assign(new Error(`EBUSY: resource busy or locked, ${method}`), {
+              code: "EBUSY",
+            });
+          }
+          return real(...args);
+        }) as never);
+      });
+      return () => spies.forEach((spy) => spy.mockRestore());
+    }
+
+    it.each([
+      // Entries before the locked one are deleted; the marker must still be there.
+      ["a skill file", ["SKILL.md", ".ai-context-mirror.json"], (t: string) => t.endsWith("SKILL.md")],
+      ["the marker", [".ai-context-mirror.json"], (t: string) => t.endsWith("mirror.json")],
+      ["the directory", [], (t: string) => /aictx-bak-[^/\\]+$/.test(t)],
+    ])("recovers a backup removal interrupted by a lock on %s", (_label, left, matches) => {
+      fs.writeFileSync(path.join(tmp, ".ai/skills/demo/EXTRA.md"), "extra");
+      process.env.AI_CONTEXT_FORCE_COPY_FALLBACK = "1";
+      buildAll(tmp);
+      delete process.env.AI_CONTEXT_FORCE_COPY_FALLBACK;
+
+      const unlock = lockFs(
+        ["rmSync", "unlinkSync", "rmdirSync"],
+        (target) => target.includes(".aictx-bak-") && matches(target),
+      );
+      let backup: string;
+      try {
+        const upgrade = buildAll(tmp);
+        expect(staleBackups()).toHaveLength(1);
+        backup = staleBackups()[0]!;
+        expect(fs.readdirSync(path.join(tmp, mirrorBase, backup)).sort()).toEqual([...left].sort());
+        expect(upgrade.warnings.filter((w) => w.includes(backup))).toEqual([
+          expect.stringContaining("EBUSY"),
+        ]);
+
+        // A retry under the same lock makes no progress but loses nothing either.
+        expect(buildAll(tmp).warnings.some((w) => w.includes(backup))).toBe(true);
+        expect(fs.readdirSync(path.join(tmp, mirrorBase, backup)).sort()).toEqual([...left].sort());
+      } finally {
+        unlock();
+      }
+
+      const cleanup = buildAll(tmp);
+      expect(cleanup.removed).toContain(`${mirrorBase}/${backup}`);
+      expect(cleanup.warnings).toEqual([]);
+      expect(staleBackups()).toEqual([]);
+    });
+
+    it.each([
+      ["the file system walk", false],
+      ["Git", true],
+    ])("no command reads an unreadable backup when listing files via %s", (_label, useGit) => {
+      if (useGit) execFileSync("git", ["init", "-q"], { cwd: tmp });
+      // Exercise the doc budget scans too: they read every AGENTS.md and CLAUDE.md.
+      const manifestPath = path.join(tmp, ".ai/context/manifest.json");
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as object;
+      fs.writeFileSync(
+        manifestPath,
+        JSON.stringify({
+          ...manifest,
+          codex: { projectDocMaxBytes: "auto" },
+          budgets: { scopedChainMaxBytes: 100_000 },
+        }),
+      );
+      fs.writeFileSync(path.join(tmp, ".ai/skills/demo/AGENTS.md"), "# Nested agents doc\n");
+      fs.writeFileSync(path.join(tmp, ".ai/skills/demo/CLAUDE.md"), "# Nested claude doc\n");
+      process.env.AI_CONTEXT_FORCE_COPY_FALLBACK = "1";
+      buildAll(tmp);
+      delete process.env.AI_CONTEXT_FORCE_COPY_FALLBACK;
+
+      const inBackup = (target: string): boolean => target.includes(".aictx-bak-");
+      const unlockRemoval = lockFs(["rmSync", "unlinkSync", "rmdirSync"], inBackup);
+      const unlockReads = lockFs(
+        ["readFileSync"],
+        (target) => inBackup(target) && target.endsWith(".md"),
+      );
+      let backupRel: string;
+      try {
+        // build
+        const upgrade = buildAll(tmp);
+        expect(staleBackups()).toHaveLength(1);
+        backupRel = `${mirrorBase}/${staleBackups()[0]!}`;
+        expect(() => fs.readFileSync(path.join(tmp, backupRel, "SKILL.md"))).toThrow("EBUSY");
+        const warnsOnce = (messages: string[]): void =>
+          expect(messages.filter((m) => m.includes(backupRel))).toHaveLength(1);
+        warnsOnce(upgrade.warnings);
+        const rebuild = buildAll(tmp);
+        expect(rebuild.upToDate).toBe(true);
+        warnsOnce(rebuild.warnings);
+
+        // build --check
+        const check = buildAll(tmp, { check: true });
+        expect(check.upToDate).toBe(true);
+        warnsOnce(check.warnings);
+
+        // verify
+        const verify = verifyAll(tmp);
+        expect(verify.errors).toEqual([]);
+        expect(verify.ok).toBe(true);
+        warnsOnce(verify.warnings);
+
+        // doctor
+        const report = doctor(tmp);
+        expect(report.issues).toEqual([]);
+        warnsOnce(report.suggestions);
+
+        // diff
+        expect(diffGenerated(tmp).items).toEqual([]);
+
+        // build --remove-orphans
+        for (const check of [true, false]) {
+          const orphans = buildAll(tmp, { check, removeOrphans: true });
+          expect(orphans.upToDate).toBe(true);
+          expect(orphans.removed).toEqual([]);
+          warnsOnce(orphans.warnings);
+        }
+      } finally {
+        unlockReads();
+        unlockRemoval();
+      }
+
+      const cleanup = buildAll(tmp);
+      expect(cleanup.removed).toContain(backupRel);
+      expect(cleanup.warnings).toEqual([]);
+      expect(staleBackups()).toEqual([]);
+      expect(verifyAll(tmp).ok).toBe(true);
     });
   });
 });

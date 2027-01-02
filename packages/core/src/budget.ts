@@ -126,8 +126,9 @@ export function computeMaxDocChainBytes(
   docName: "AGENTS" | "CLAUDE",
   pendingOutputs?: ReadonlyArray<{ path: string; content: string }>,
   excludedPaths?: ReadonlySet<string>,
+  excludedDirs?: readonly string[],
 ): number {
-  const files = projectMarkdownFiles(cwd).filter(
+  const files = projectMarkdownFiles(cwd, excludedDirs).filter(
     (file) => !excludedPaths?.has(toPosix(file)),
   );
   const summary = summarize(cwd, files, docName, Number.MAX_SAFE_INTEGER, pendingOutputs);
@@ -141,6 +142,8 @@ export interface DocChainBudgetOptions {
   codexMaxBytes?: number | null;
   /** Explicit limit for CLAUDE chains (defaults to maxBytes if set, else omitted). */
   claudeMaxBytes?: number | null;
+  /** Directories under cwd whose docs are neither read nor counted. */
+  excludedDirs?: readonly string[];
 }
 
 export function computeDocChainBudget(
@@ -161,7 +164,7 @@ export function computeDocChainBudget(
     return null;
   }
 
-  const files = projectMarkdownFiles(cwd);
+  const files = projectMarkdownFiles(cwd, options?.excludedDirs);
   const entries: BudgetSummary[] = [];
 
   if (codexMax && codexMax > 0) {

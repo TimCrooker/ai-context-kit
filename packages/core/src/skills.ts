@@ -34,7 +34,7 @@ export const COPY_MIRROR_MARKER_FILE = ".ai-context-mirror.json";
 const SWAP_LINK_TAG = "aictx-link";
 const SWAP_BACKUP_TAG = "aictx-bak";
 const SWAP_ARTIFACT_PATTERN = new RegExp(
-  `^\\..+\\.(${SWAP_LINK_TAG}|${SWAP_BACKUP_TAG})-\\d+-[0-9a-f]{12}$`,
+  `^\\.(.+)\\.(${SWAP_LINK_TAG}|${SWAP_BACKUP_TAG})-\\d+-[0-9a-f]{12}$`,
 );
 
 export interface CopyMirrorMarker {
@@ -396,7 +396,7 @@ export function createMirrorSymlink(
       // applySkillMirrors would treat it as a symlink failure and replace the link
       // with a copy. Builds retry and report leftovers via removeStaleSwapArtifacts.
       try {
-        fs.rmSync(backupDir, { recursive: true, force: true });
+        removeManagedBackupDir(backupDir);
       } catch {
         // reported by removeStaleSwapArtifacts
       }
@@ -696,29 +696,80 @@ export function removeSkillMirrorEntry(mirrorPath: string): void {
   }
 }
 
+function isEmptyDir(dir: string): boolean {
+  try {
+    return fs.readdirSync(dir).length === 0;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * True for a leftover temp link or backup directory from a copy-to-symlink mirror swap.
- * Matches on name and file type rather than the copy marker, because a partially
- * failed removal may already have deleted the marker.
+ * Remove a mirror backup so that an interruption never loses proof of kit ownership:
+ * the marker goes last, and the directory itself only via a non-recursive rmdir.
+ * A failure therefore leaves either a directory that still holds its marker or an
+ * empty one, and isSwapArtifact recognizes both on the next build.
  */
-export function isSwapArtifact(fullPath: string): boolean {
-  const tag = SWAP_ARTIFACT_PATTERN.exec(path.basename(fullPath))?.[1];
-  if (tag === undefined) return false;
+function removeManagedBackupDir(backupDir: string): void {
+  if (readCopyMirrorMarker(backupDir) !== null) {
+    for (const name of fs.readdirSync(backupDir)) {
+      if (name === COPY_MIRROR_MARKER_FILE) continue;
+      fs.rmSync(path.join(backupDir, name), { recursive: true, force: true });
+    }
+    fs.rmSync(path.join(backupDir, COPY_MIRROR_MARKER_FILE), { force: true });
+  }
+  fs.rmdirSync(backupDir);
+}
+
+/**
+ * True when an entry is named like a mirror swap leftover. Skill names cannot start
+ * with a dot, so such an entry is never a skill mirror. The name alone does not prove
+ * the kit created it; use isSwapArtifact before removing anything.
+ */
+export function hasSwapArtifactName(name: string): boolean {
+  return SWAP_ARTIFACT_PATTERN.test(name);
+}
+
+/**
+ * True for a temp link or backup directory that a copy-to-symlink mirror swap provably
+ * left behind. Beyond the name, a link must point at its skill in `skillsRoot`, and a
+ * backup must hold that skill's copy marker or be empty (see removeManagedBackupDir).
+ */
+export function isSwapArtifact(fullPath: string, skillsRoot: string): boolean {
+  const match = SWAP_ARTIFACT_PATTERN.exec(path.basename(fullPath));
+  if (!match) return false;
+  const skillName = match[1]!;
+  if (!isValidSkillName(skillName)) return false;
   const stat = fs.lstatSync(fullPath, { throwIfNoEntry: false });
   if (stat === undefined) return false;
-  return tag === SWAP_LINK_TAG ? stat.isSymbolicLink() : stat.isDirectory();
+
+  if (match[2] === SWAP_LINK_TAG) {
+    if (!stat.isSymbolicLink()) return false;
+    const target = readSymlink(fullPath);
+    return (
+      target !== null &&
+      path.resolve(path.dirname(fullPath), target) === path.resolve(skillsRoot, skillName)
+    );
+  }
+
+  if (!stat.isDirectory()) return false;
+  const marker = readCopyMirrorMarker(fullPath);
+  if (marker !== null) return path.posix.basename(marker.source) === skillName;
+  return isEmptyDir(fullPath);
 }
 
 export function findStaleSwapArtifacts(
   repoRoot: string,
   manifest: Manifest,
 ): string[] {
+  if (!manifest.skills) return [];
+  const skillsRoot = path.resolve(repoRoot, manifest.skills.source);
   const artifacts = new Set<string>();
   for (const base of getSkillMirrorBases(repoRoot, manifest)) {
     if (!fs.existsSync(base)) continue;
     for (const name of fs.readdirSync(base)) {
       const full = path.join(base, name);
-      if (isSwapArtifact(full)) artifacts.add(full);
+      if (isSwapArtifact(full, skillsRoot)) artifacts.add(full);
     }
   }
   return [...artifacts].sort();
@@ -739,10 +790,12 @@ export function removeStaleSwapArtifacts(
       if (isSymlink(artifact)) {
         fs.unlinkSync(artifact);
       } else {
-        fs.rmSync(artifact, { recursive: true, force: true });
+        removeManagedBackupDir(artifact);
       }
       removed.push(artifact);
     } catch (error) {
+      // Already gone, e.g. two mirror bases resolve to the same directory.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
       failed.push({
         path: artifact,
         reason: error instanceof Error ? error.message : String(error),
@@ -769,8 +822,8 @@ export function findOrphanedSkillMirrors(
     if (!fs.existsSync(base)) continue;
     for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
       const full = path.join(base, entry.name);
-      // Swap leftovers are not mirrors; see removeStaleSwapArtifacts.
-      if (isSwapArtifact(full)) continue;
+      // Never a mirror: either a swap leftover (see removeStaleSwapArtifacts) or user content.
+      if (hasSwapArtifactName(entry.name)) continue;
       const isManagedMirror = isSymlink(full) || readCopyMirrorMarker(full) !== null;
       if (!isManagedMirror) continue;
       // Plan-aware: a mirror whose exact path is not planned is orphaned even when
