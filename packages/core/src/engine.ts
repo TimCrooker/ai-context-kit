@@ -53,11 +53,14 @@ import {
   applySkillMirrors,
   discoverSkills,
   findOrphanedSkillMirrors,
+  findStaleSwapArtifacts,
   getSkillMirrorBases,
   inspectSkillMirrors,
+  isSwapArtifact,
   planSkillMirrors,
   readCopyMirrorMarker,
   removeSkillMirrorEntry,
+  removeStaleSwapArtifacts,
 } from "./skills.js";
 import {
   loadMcpRegistry,
@@ -265,6 +268,14 @@ function writeOutputs(
   return result;
 }
 
+function staleSwapArtifactWarnings(cwd: string, manifest: Manifest): string[] {
+  const buildCmd = manifest.headers?.buildCommand ?? "ai-context build";
+  return findStaleSwapArtifacts(cwd, manifest).map(
+    (artifact) =>
+      `Stale skill mirror backup left on disk: ${toPosix(path.relative(cwd, artifact))}. Run: ${buildCmd} (or delete it manually)`,
+  );
+}
+
 function buildFromContext(
   cwd: string,
   ctx: LoadedProjectContext,
@@ -305,6 +316,18 @@ function buildFromContext(
           `Skill mirror at ${relPath} used copy-fallback (no symlink support)`,
         );
       }
+      // Runs after the mirrors are applied so it covers backups this build could not
+      // remove as well as leftovers from earlier builds.
+      const swept = removeStaleSwapArtifacts(cwd, ctx.manifest);
+      for (const artifact of swept.removed) {
+        result.removed.push(toPosix(path.relative(cwd, artifact)));
+        result.upToDate = false;
+      }
+      for (const { path: artifact, reason } of swept.failed) {
+        result.warnings.push(
+          `Could not remove stale skill mirror backup ${toPosix(path.relative(cwd, artifact))} (${reason}). The next build will retry; it is safe to delete manually`,
+        );
+      }
       if (options.removeOrphans) {
         const orphans = findOrphanedSkillMirrors(
           cwd,
@@ -339,6 +362,7 @@ function buildFromContext(
           result.unchanged.push(item.relPath);
         }
       }
+      result.warnings.push(...staleSwapArtifactWarnings(cwd, ctx.manifest));
       if (options.removeOrphans) {
         const orphans = findOrphanedSkillMirrors(
           cwd,
@@ -626,6 +650,7 @@ function verifyFromContext(
           break;
       }
     }
+    warnings.push(...staleSwapArtifactWarnings(cwd, ctx.manifest));
   }
 
   if (!buildUpToDate) {
@@ -927,6 +952,7 @@ export function doctor(
       if (!fs.existsSync(base)) continue;
       for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
         const full = path.join(base, entry.name);
+        if (isSwapArtifact(full)) continue; // already reported by verify
         const relPath = toPosix(path.relative(cwd, full));
         if (isSymlink(full)) {
           const target = readSymlink(full);

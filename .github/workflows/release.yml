@@ -31,6 +31,7 @@ jobs:
       - run: pnpm test
       - run: pnpm preflight:release
       - name: Create Release PR or Publish
+        id: changesets
         uses: changesets/action@v1
         with:
           version: pnpm version-packages
@@ -40,36 +41,51 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: true
       - name: Verify Published Packages
+        # Runs that only open or update the Version Packages PR publish nothing.
+        if: steps.changesets.outputs.published == 'true'
         timeout-minutes: 10
+        env:
+          PUBLISHED_PACKAGES: ${{ steps.changesets.outputs.publishedPackages }}
         run: |
           set -euo pipefail
-          declare -A expected=(
-            ["@timothycrooker/ai-context-core"]="$(jq -r .version packages/core/package.json)"
-            ["@timothycrooker/ai-context-config"]="$(jq -r .version packages/config/package.json)"
-            ["@timothycrooker/ai-context-templates"]="$(jq -r .version packages/templates/package.json)"
-            ["@timothycrooker/ai-context-cli"]="$(jq -r .version packages/cli/package.json)"
-          )
+
+          # Expect exactly one non-empty JSON array of {name, version}; anything else
+          # fails here rather than verifying nothing. Emits one name@version per line.
+          if ! specs="$(jq -ers '
+            def valid: type == "string" and length > 0 and (test("\\s") | not);
+            if length == 1 and (.[0] | type == "array" and length > 0
+              and all(.[]; type == "object" and (.name | valid) and (.version | valid)))
+            then .[0][] | "\(.name)@\(.version)"
+            else error("expected a non-empty array of {name, version}")
+            end
+          ' <<<"${PUBLISHED_PACKAGES:-}")"; then
+            echo "::error::publishedPackages from changesets/action is missing or malformed."
+            exit 1
+          fi
+          mapfile -t pending <<<"${specs}"
 
           # npm can take minutes to serve a new version. Poll all packages in rounds
           # against one shared ~5 minute window, dropping each once it is live.
           max_attempts=30
           delay_seconds=10
-          pending=("${!expected[@]}")
 
           for ((attempt = 1; attempt <= max_attempts; attempt++)); do
             still_pending=()
-            for pkg in "${pending[@]}"; do
-              published="$(NPM_CONFIG_USERCONFIG=/dev/null npm view "${pkg}" version --registry=https://registry.npmjs.org 2>/dev/null || true)"
-              if [[ "${published}" == "${expected[$pkg]}" ]]; then
-                echo "Verified ${pkg}@${published}"
+            for spec in "${pending[@]}"; do
+              pkg="${spec%@*}"
+              expected="${spec##*@}"
+              status=0
+              actual="$(NPM_CONFIG_USERCONFIG=/dev/null timeout 30 npm view "${pkg}@${expected}" version --registry=https://registry.npmjs.org 2>/dev/null)" || status=$?
+              if [[ "${status}" -eq 0 && "${actual}" == "${expected}" ]]; then
+                echo "Verified ${spec}"
               else
-                echo "Waiting for ${pkg}@${expected[$pkg]}, registry has ${published:-nothing} (attempt ${attempt}/${max_attempts})"
-                still_pending+=("${pkg}")
+                echo "Waiting for ${spec}: npm view exited ${status} with '${actual}' (attempt ${attempt}/${max_attempts})"
+                still_pending+=("${spec}")
               fi
             done
 
             if [[ "${#still_pending[@]}" -eq 0 ]]; then
-              echo "All packages verified."
+              echo "All published packages verified."
               exit 0
             fi
             pending=("${still_pending[@]}")
@@ -78,7 +94,7 @@ jobs:
             fi
           done
 
-          for pkg in "${pending[@]}"; do
-            echo "::error::${pkg} did not resolve to ${expected[$pkg]} within the retry window."
+          for spec in "${pending[@]}"; do
+            echo "::error::${spec} did not resolve on npm within the retry window."
           done
           exit 1

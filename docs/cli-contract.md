@@ -33,6 +33,7 @@
   - `--check`: fail if generated output differs from disk (or if `--remove-orphans` finds orphans)
   - `--dry-run`: show planned changes without writing
   - `--remove-orphans`: remove unmanaged generated markdown files, orphaned skill mirrors (symlinks and copy-fallback dirs), and legacy `.codex/mcp.toml`
+- Every non-check, non-dry run also removes leftover `.aictx-bak-*` / `.aictx-link-*` files from an interrupted skill mirror upgrade. If one is locked, `build` and `verify` warn instead of failing.
 - Failure behavior:
   - returns `1` when `--check` finds drift or orphans
   - returns `1` for config/content validation errors or skill mirror conflicts (`AICTX_SKILL_MIRROR_CONFLICT`)

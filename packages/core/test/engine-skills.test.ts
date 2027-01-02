@@ -218,4 +218,98 @@ describe("buildAll with skills", () => {
     expect(fs.lstatSync(path.join(tmp, ".agents/skills/demo")).isSymbolicLink()).toBe(true);
     expect(buildAll(tmp).upToDate).toBe(true);
   });
+
+  describe("leftover mirror swap backups", () => {
+    const mirrorBase = ".agents/skills";
+    const staleBackups = (): string[] =>
+      fs.readdirSync(path.join(tmp, mirrorBase)).filter((n) => n.includes(".aictx-bak-"));
+
+    function lockBackups(): { mockRestore: () => void } {
+      const realRmSync = fs.rmSync;
+      return vi.spyOn(fs, "rmSync").mockImplementation((target, options) => {
+        if (String(target).includes(".aictx-bak-")) {
+          throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+        }
+        realRmSync(target, options);
+      });
+    }
+
+    it("warns without failing while a replaced copy mirror's backup is locked, then removes it", () => {
+      process.env.AI_CONTEXT_FORCE_COPY_FALLBACK = "1";
+      buildAll(tmp);
+      delete process.env.AI_CONTEXT_FORCE_COPY_FALLBACK;
+
+      const lock = lockBackups();
+      let backupRel: string;
+      try {
+        // The upgrade goes live and the locked backup is reported once per mirror.
+        const upgrade = buildAll(tmp);
+        expect(upgrade.written).toContain(`${mirrorBase}/demo`);
+        expect(fs.lstatSync(path.join(tmp, mirrorBase, "demo")).isSymbolicLink()).toBe(true);
+        expect(staleBackups()).toHaveLength(1);
+        backupRel = `${mirrorBase}/${staleBackups()[0]!}`;
+        const upgradeWarnings = upgrade.warnings.filter((w) => w.includes(backupRel));
+        expect(upgradeWarnings).toHaveLength(1);
+        expect(upgradeWarnings[0]).toContain("EBUSY");
+
+        // The leftover still holds a kit marker, but is not an unmanaged mirror.
+        expect(fs.existsSync(path.join(tmp, backupRel, ".ai-context-mirror.json"))).toBe(true);
+        const verify = verifyAll(tmp);
+        expect(verify.errors).toEqual([]);
+        expect(verify.ok).toBe(true);
+        expect(verify.warnings.some((w) => w.includes(backupRel))).toBe(true);
+        expect(diffGenerated(tmp).items).toEqual([]);
+
+        const check = buildAll(tmp, { check: true, removeOrphans: true });
+        expect(check.upToDate).toBe(true);
+        expect(check.warnings.some((w) => w.includes(backupRel))).toBe(true);
+
+        const report = doctor(tmp);
+        expect(report.issues).toEqual([]);
+        expect(report.suggestions.some((s) => s.includes(backupRel))).toBe(true);
+        expect(report.suggestions.some((s) => s.includes("--remove-orphans"))).toBe(false);
+
+        // --remove-orphans warns instead of throwing EBUSY.
+        const orphans = buildAll(tmp, { removeOrphans: true });
+        expect(orphans.removed).toEqual([]);
+        expect(orphans.upToDate).toBe(true);
+        expect(orphans.warnings.some((w) => w.includes(backupRel))).toBe(true);
+        expect(staleBackups()).toHaveLength(1);
+      } finally {
+        lock.mockRestore();
+      }
+
+      // Once the lock clears, a plain build removes the leftover.
+      const cleanup = buildAll(tmp);
+      expect(cleanup.removed).toContain(backupRel);
+      expect(staleBackups()).toEqual([]);
+      expect(fs.lstatSync(path.join(tmp, mirrorBase, "demo")).isSymbolicLink()).toBe(true);
+      const after = verifyAll(tmp);
+      expect(after.ok).toBe(true);
+      expect(after.warnings.some((w) => w.includes("aictx-bak"))).toBe(false);
+      expect(buildAll(tmp).upToDate).toBe(true);
+    });
+
+    it("removes partially deleted backups and leftover temp links but not lookalike user content", () => {
+      buildAll(tmp);
+      const base = path.join(tmp, mirrorBase);
+      // A removal that failed partway can have deleted the marker already.
+      const partial = path.join(base, ".demo.aictx-bak-123-0123456789ab");
+      fs.mkdirSync(partial);
+      fs.writeFileSync(path.join(partial, "SKILL.md"), "leftover");
+      const link = path.join(base, ".demo.aictx-link-123-0123456789ab");
+      fs.symlinkSync("../../.ai/skills/demo", link, "dir");
+      const userDir = path.join(base, ".demo.aictx-bak-notes");
+      fs.mkdirSync(userDir);
+
+      expect(verifyAll(tmp).ok).toBe(true);
+      const result = buildAll(tmp);
+      expect(result.removed.sort()).toEqual([
+        `${mirrorBase}/.demo.aictx-bak-123-0123456789ab`,
+        `${mirrorBase}/.demo.aictx-link-123-0123456789ab`,
+      ]);
+      expect(fs.existsSync(userDir)).toBe(true);
+      expect(fs.existsSync(path.join(tmp, ".ai/skills/demo/SKILL.md"))).toBe(true);
+    });
+  });
 });
